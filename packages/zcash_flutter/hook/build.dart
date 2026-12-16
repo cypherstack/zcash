@@ -12,66 +12,67 @@ import 'package:zcash_flutter/src/hook/user_defines.dart';
 const _assetName = 'src/ffi/zcash_native_assets.dart';
 const _libraryName = 'zcash_ffi';
 
-const zcashFfiManifestDirEnvVar = 'ZCASH_FFI_MANIFEST_DIR';
+const manifestDirUserDefine = 'manifest_dir';
 
 /// `release` (the default) or `debug`.
-const zcashFfiCargoProfileEnvVar = 'ZCASH_FFI_CARGO_PROFILE';
+const cargoProfileUserDefine = 'cargo_profile';
 
+/// The crate to build: the bundled `native/zcash-ffi`, or [value], the
+/// [manifestDirUserDefine] user-define, taken when it is relative from the
+/// directory of [basePath], the pubspec that sets it.
 String resolveZcashFfiManifestDir({
   required String packageRoot,
-  Map<String, String>? environment,
+  required Object? value,
+  required Uri? basePath,
 }) {
-  final selectedEnvironment = environment ?? Platform.environment;
-  final override = selectedEnvironment[zcashFfiManifestDirEnvVar];
-
-  if (override == null) {
+  if (value == null) {
     return validateZcashFfiManifestDir(
       path.join(packageRoot, 'native', 'zcash-ffi'),
     );
   }
 
-  final trimmedOverride = override.trim();
-  if (trimmedOverride.isEmpty) {
+  final override = value is String ? value.trim() : '';
+  if (override.isEmpty) {
     throw StateError(
-      'Invalid zcash-ffi manifest directory: $zcashFfiManifestDirEnvVar '
-      'is empty; selected path is empty and Cargo.toml cannot be found. '
-      'Set $zcashFfiManifestDirEnvVar to the zcash-ffi crate directory or '
-      'unset it to use the default native/zcash-ffi crate.',
+      'Invalid zcash-ffi manifest directory: $manifestDirUserDefine is '
+      '"$value", not a path, so Cargo.toml cannot be found. '
+      '$_manifestDirAdvice',
     );
   }
 
-  final selectedPath = path.isAbsolute(trimmedOverride)
-      ? trimmedOverride
-      : path.join(packageRoot, trimmedOverride);
-  return validateZcashFfiManifestDir(selectedPath);
+  // The hook runner gives the pubspec file as the base, not its directory.
+  return validateZcashFfiManifestDir(
+    path.join(basePath?.resolve('.').toFilePath() ?? packageRoot, override),
+  );
 }
+
+const _manifestDirAdvice =
+    'Set hooks.user_defines.zcash_flutter.$manifestDirUserDefine in the '
+    'application pubspec to the zcash-ffi crate directory, or remove it to '
+    'build the bundled native/zcash-ffi crate.';
 
 String validateZcashFfiManifestDir(String manifestDir) {
   final selectedPath = path.normalize(manifestDir);
   final cargoToml = path.join(selectedPath, 'Cargo.toml');
   if (!File(cargoToml).existsSync()) {
     throw StateError(
-      'Invalid zcash-ffi manifest directory: $zcashFfiManifestDirEnvVar '
+      'Invalid zcash-ffi manifest directory: $manifestDirUserDefine '
       'selected "$selectedPath", but missing Cargo.toml at "$cargoToml". '
-      'Set $zcashFfiManifestDirEnvVar to the zcash-ffi crate directory or '
-      'unset it to use the default native/zcash-ffi crate.',
+      '$_manifestDirAdvice',
     );
   }
   return selectedPath;
 }
 
-/// Whether to pass `--release` to cargo, from [zcashFfiCargoProfileEnvVar].
-bool releaseProfile({Map<String, String>? environment}) {
-  final value =
-      (environment ?? Platform.environment)[zcashFfiCargoProfileEnvVar]
-          ?.trim()
-          .toLowerCase();
-  return switch (value) {
+/// Whether to pass `--release` to cargo, from [value], the
+/// [cargoProfileUserDefine] user-define.
+bool releaseProfile(Object? value) {
+  final profile = value is String ? value.trim().toLowerCase() : value;
+  return switch (profile) {
     null || '' || 'release' => true,
     'debug' => false,
     _ => throw StateError(
-      'Invalid $zcashFfiCargoProfileEnvVar "$value": expected release or '
-      'debug.',
+      'Invalid $cargoProfileUserDefine "$value": expected release or debug.',
     ),
   };
 }
@@ -97,11 +98,15 @@ List<File> crateFiles(String manifestDir) {
   return files;
 }
 
-/// One user-define, under `hooks.user_defines.zcash_flutter`:
+/// User-defines, under `hooks.user_defines.zcash_flutter`:
 ///
 /// - `enabled` (default true): false builds and bundles nothing. It is for an
 ///   application that depends on this package but has no Zcash wallets; any
 ///   call into the native library then fails to find it.
+/// - [manifestDirUserDefine]: the zcash-ffi crate to build instead of the
+///   bundled one, such as a local checkout. A relative path is taken from the
+///   directory of the pubspec that sets it.
+/// - [cargoProfileUserDefine]: `release` (the default) or `debug`.
 void main(List<String> args) async {
   await build(args, (input, output) async {
     if (!boolUserDefine(
@@ -117,6 +122,8 @@ void main(List<String> args) async {
 
     final manifestDir = resolveZcashFfiManifestDir(
       packageRoot: input.packageRoot.toFilePath(),
+      value: input.userDefines[manifestDirUserDefine],
+      basePath: input.userDefines.baseUri([manifestDirUserDefine]),
     );
     final fileName = targetOS.dylibFileName(_libraryName);
 
@@ -135,7 +142,7 @@ void main(List<String> args) async {
       return;
     }
 
-    final release = releaseProfile();
+    final release = releaseProfile(input.userDefines[cargoProfileUserDefine]);
     final targetTempDir = path.join(
       input.outputDirectoryShared.toFilePath(),
       'zcash_ffi_rust_build',

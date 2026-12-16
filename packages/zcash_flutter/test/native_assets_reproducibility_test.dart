@@ -51,7 +51,8 @@ void main() {
 
         final selected = build_hook.resolveZcashFfiManifestDir(
           packageRoot: packageRoot,
-          environment: const {},
+          value: null,
+          basePath: null,
         );
 
         expect(
@@ -62,7 +63,7 @@ void main() {
       },
     );
 
-    test('accepts absolute and package-root-relative override paths', () {
+    test('accepts an absolute path, and one relative to its pubspec', () {
       final temp = Directory.systemTemp.createTempSync(
         'zcash_ffi_manifest_test_',
       );
@@ -72,29 +73,32 @@ void main() {
         path.join(crate.path, 'Cargo.toml'),
       ).writeAsStringSync('[package]\nname = "fixture"\n');
       final packageRoot = _packageDirectory().path;
-      final relativeCrate = path.relative(crate.path, from: packageRoot);
+      String resolve(String value, String pubspecDirectory) =>
+          build_hook.resolveZcashFfiManifestDir(
+            packageRoot: packageRoot,
+            value: value,
+            basePath: _pubspecIn(pubspecDirectory),
+          );
 
-      final absolute = build_hook.resolveZcashFfiManifestDir(
-        packageRoot: packageRoot,
-        environment: {build_hook.zcashFfiManifestDirEnvVar: crate.path},
+      expect(resolve(crate.path, packageRoot), path.normalize(crate.path));
+      expect(resolve('crate', temp.path), path.normalize(crate.path));
+      expect(
+        resolve('../crate', path.join(temp.path, 'app')),
+        path.normalize(crate.path),
       );
-      final relative = build_hook.resolveZcashFfiManifestDir(
-        packageRoot: packageRoot,
-        environment: {build_hook.zcashFfiManifestDirEnvVar: relativeCrate},
-      );
-
-      expect(absolute, path.normalize(crate.path));
-      expect(relative, path.normalize(crate.path));
     });
 
-    test('rejects empty override values before cargo runs', () {
-      expect(
-        () => build_hook.resolveZcashFfiManifestDir(
-          packageRoot: _packageDirectory().path,
-          environment: const {build_hook.zcashFfiManifestDirEnvVar: '   '},
-        ),
-        throwsA(_actionableManifestError(contains('is empty'))),
-      );
+    test('rejects an override that is not a path before cargo runs', () {
+      for (final value in ['   ', 3]) {
+        expect(
+          () => build_hook.resolveZcashFfiManifestDir(
+            packageRoot: _packageDirectory().path,
+            value: value,
+            basePath: _pubspecIn(_packageDirectory().path),
+          ),
+          throwsA(_actionableManifestError(contains('not a path'))),
+        );
+      }
     });
 
     test('rejects nonexistent override paths before cargo runs', () {
@@ -104,7 +108,8 @@ void main() {
       expect(
         () => build_hook.resolveZcashFfiManifestDir(
           packageRoot: packageRoot,
-          environment: {build_hook.zcashFfiManifestDirEnvVar: 'does-not-exist'},
+          value: 'does-not-exist',
+          basePath: _pubspecIn(packageRoot),
         ),
         throwsA(
           _actionableManifestError(
@@ -130,6 +135,28 @@ void main() {
       );
     });
   });
+
+  group('cargo profile', () {
+    test('builds release unless debug is asked for', () {
+      expect(build_hook.releaseProfile(null), isTrue);
+      expect(build_hook.releaseProfile(''), isTrue);
+      expect(build_hook.releaseProfile('release'), isTrue);
+      expect(build_hook.releaseProfile(' Debug '), isFalse);
+    });
+
+    test('rejects any other profile', () {
+      expect(
+        () => build_hook.releaseProfile('fast'),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains(build_hook.cargoProfileUserDefine),
+          ),
+        ),
+      );
+    });
+  });
 }
 
 Matcher _actionableManifestError(Matcher messageMatcher) {
@@ -137,10 +164,15 @@ Matcher _actionableManifestError(Matcher messageMatcher) {
       .having(
         (e) => e.message,
         'message',
-        contains(build_hook.zcashFfiManifestDirEnvVar),
+        contains(build_hook.manifestDirUserDefine),
       )
       .having((e) => e.message, 'message', messageMatcher);
 }
+
+/// The base the hook runner gives a user-define: the pubspec file that sets
+/// it, not its directory.
+Uri _pubspecIn(String directory) =>
+    Uri.file(path.join(directory, 'pubspec.yaml'));
 
 String _readPackageFile(String relativePath) {
   return File(
