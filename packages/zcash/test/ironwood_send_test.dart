@@ -8,6 +8,12 @@ const _ironwoodAnchor =
 const _orchardAnchor =
     'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
 const _recipient = 'uregtest1recipient';
+// A regtest P2PKH address.
+const _transparentRecipient = 'tm9iNYCVAhLLa4rJtfqqHauR5xL1REdpiDs';
+// ZIP 316 Revision 2, an Orchard receiver and a P2PKH one, expiring at
+// height 4000000: such an address starts with "tu".
+const _r2RecipientWithTransparent =
+    'turegtest1jdw36xw5sqvxaz2rxfsnnqzaszw9eczvj4l50s227274g2hsxdwdvf9jsqq3khvgckk506d6agmy62uaxdmq07ejz3nk2x09t4uqd2me9xumfxafk2xgwa9usnj0l2vmae8vrnk69pf6qesulujt9';
 
 ZcashScannedNote _note({
   required int value,
@@ -466,7 +472,7 @@ void main() {
       expect(
         () => IronwoodSendPlan.fromScan(
           scan: _scan(notes: [_note(value: 400000, nullifier: 'ab' * 32)]),
-          recipientAddress: 'tmExampleTransparentAddress',
+          recipientAddress: _transparentRecipient,
           amountZatoshis: 100000,
           targetHeight: 300,
           feeForSpends: (spends) => 15000,
@@ -480,6 +486,19 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('a memo to a Unified Address with a transparent receiver is kept', () {
+      final plan = IronwoodSendPlan.fromScan(
+        scan: _scan(notes: [_note(value: 400000, nullifier: 'ab' * 32)]),
+        recipientAddress: _r2RecipientWithTransparent,
+        amountZatoshis: 100000,
+        targetHeight: 300,
+        feeForSpends: (spends) => 15000,
+        memo: Uint8List.fromList([1, 2, 3]),
+      );
+
+      expect(plan.memo, [1, 2, 3]);
     });
 
     test('the memo does not move the fee the plan was quoted', () {

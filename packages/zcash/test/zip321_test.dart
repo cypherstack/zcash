@@ -4,6 +4,11 @@ import 'dart:typed_data';
 import 'package:test/test.dart';
 import 'package:zcash/zcash.dart';
 
+// ZIP 316 Revision 2, an Orchard receiver and a P2PKH one, expiring at
+// height 4000000.
+const _r2WithTransparent =
+    'tu1wzsfz7253czsy4qmt5efnayvzu58nrhyw097g8gzuvfz73jdqp3uuesksugfrdxj4wvsezf8ax2tqc0ct26vakplq8ld5g36nxc0n9dcg2w0cu8p7f84su4de3ysusn6jpm9s9ef3evfqaq2xs2rd';
+
 // Placeholders: parseZcashUri does not validate addresses.
 void main() {
   group('parseZcashUri', () {
@@ -135,9 +140,23 @@ void main() {
 
     test('a transparent payment cannot carry a memo', () {
       expect(
-        parseZcashUri('zcash:t1Rv3KSTF8D7hDMMZfcE87ZYZMQ2Np2mfUE?memo=AQID'),
+        parseZcashUri('zcash:t1HsdDMzmJfq4vc7T17XYjEkLMLvbgM1fCi?memo=AQID'),
         isNull,
       );
+      expect(
+        parseZcashUri(
+          'zcash:tex1s2rt77ggv6q989lr49rkgzmh5slsksa9khdgte?memo=AQID',
+        ),
+        isNull,
+      );
+    });
+
+    test('a memo to a Unified Address with a transparent receiver is kept', () {
+      final request = parseZcashUri(
+        'zcash:$_r2WithTransparent?amount=1&memo=AQID',
+      );
+      expect(request, isNotNull);
+      expect(request!.payments.single.memo, [1, 2, 3]);
     });
 
     test('memo > 512 bytes returns null', () {
@@ -286,12 +305,24 @@ void main() {
       final req = ZcashPaymentRequest(
         payments: [
           ZcashPaymentTarget(
-            address: 't1Rv3KSTF8D7hDMMZfcE87ZYZMQ2Np2mfUE',
+            address: 't1HsdDMzmJfq4vc7T17XYjEkLMLvbgM1fCi',
             memo: Uint8List.fromList([1, 2, 3]),
           ),
         ],
       );
       expect(() => formatZcashUri(req), throwsArgumentError);
+    });
+
+    test('a memo to a Unified Address with a transparent receiver is kept', () {
+      final req = ZcashPaymentRequest(
+        payments: [
+          ZcashPaymentTarget(
+            address: _r2WithTransparent,
+            memo: Uint8List.fromList([1, 2, 3]),
+          ),
+        ],
+      );
+      expect(formatZcashUri(req), 'zcash:$_r2WithTransparent?memo=AQID');
     });
 
     test('throws for negative amountZatoshis', () {

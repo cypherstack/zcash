@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
 import 'address.dart';
 import 'spend.dart';
 
@@ -24,9 +26,81 @@ String? zcashMemoRefusalReason(
   return null;
 }
 
-/// Every transparent address, including ZIP 320 `tex`, starts with `t`.
+/// Whether [address] decodes as a transparent address: a P2PKH or P2SH
+/// address of any network, or a ZIP 320 TEX address. A Unified Address is
+/// not, whatever its receivers, though one of Revision 2 with a transparent
+/// receiver starts with `t` as well: [resolveProposalOutput] picks the
+/// receiver it is paid to.
 bool zcashAddressIsTransparent(String address) =>
-    address.startsWith('t') || address.startsWith('T');
+    _isTransparentBase58(address) || _isTex(address);
+
+const _base58Alphabet =
+    '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+/// `t1` and `t3` on mainnet, `tm` and `t2` on testnet and regtest.
+const _transparentVersions = {0x1cb8, 0x1cbd, 0x1d25, 0x1cba};
+
+bool _isTransparentBase58(String address) {
+  // Base58Check of a 2-byte version, a 20-byte hash and a 4-byte checksum.
+  if (address.length != 35) return false;
+  var value = BigInt.zero;
+  for (final char in address.split('')) {
+    final digit = _base58Alphabet.indexOf(char);
+    if (digit < 0) return false;
+    value = value * BigInt.from(58) + BigInt.from(digit);
+  }
+  final bytes = Uint8List(26);
+  for (var i = bytes.length - 1; i >= 0; i--, value >>= 8) {
+    bytes[i] = (value & BigInt.from(0xff)).toInt();
+  }
+  if (value != BigInt.zero) return false;
+  final checksum = sha256.convert(sha256.convert(bytes.sublist(0, 22)).bytes);
+  for (var i = 0; i < 4; i++) {
+    if (checksum.bytes[i] != bytes[22 + i]) return false;
+  }
+  return _transparentVersions.contains((bytes[0] << 8) | bytes[1]);
+}
+
+const _bech32Charset = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+
+bool _isTex(String address) {
+  final separator = address.lastIndexOf('1');
+  if (separator < 0) return false;
+  final hrp = address.substring(0, separator);
+  if (!const {'tex', 'textest', 'texregtest'}.contains(hrp)) return false;
+  final data = [
+    for (final char in address.substring(separator + 1).split(''))
+      _bech32Charset.indexOf(char),
+  ];
+  // A 20-byte hash is 32 groups of 5 bits, and the checksum 6 more.
+  if (data.length != 38 || data.contains(-1)) return false;
+  return _bech32Polymod([
+        for (final unit in hrp.codeUnits) unit >> 5,
+        0,
+        for (final unit in hrp.codeUnits) unit & 31,
+        ...data,
+      ]) ==
+      0x2bc830a3; // Bech32m
+}
+
+int _bech32Polymod(List<int> values) {
+  const generator = [
+    0x3b6a57b2,
+    0x26508e6d,
+    0x1ea119fa,
+    0x3d4233dd,
+    0x2a1462b3,
+  ];
+  var checksum = 1;
+  for (final value in values) {
+    final top = checksum >> 25;
+    checksum = ((checksum & 0x1ffffff) << 5) ^ value;
+    for (var i = 0; i < 5; i++) {
+      if ((top >> i) & 1 == 1) checksum ^= generator[i];
+    }
+  }
+  return checksum;
+}
 
 enum ProposalOutputPool {
   transparent('transparent'),

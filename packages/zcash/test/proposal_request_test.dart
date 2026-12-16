@@ -3,7 +3,54 @@ import 'dart:typed_data';
 import 'package:test/test.dart';
 import 'package:zcash/zcash.dart';
 
+// ZIP 316 Revision 2, an Orchard receiver and a P2PKH one, expiring at
+// height 4000000.
+const _r2MainnetWithTransparent =
+    'tu1wzsfz7253czsy4qmt5efnayvzu58nrhyw097g8gzuvfz73jdqp3uuesksugfrdxj4wvsezf8ax2tqc0ct26vakplq8ld5g36nxc0n9dcg2w0cu8p7f84su4de3ysusn6jpm9s9ef3evfqaq2xs2rd';
+const _r2RegtestWithTransparent =
+    'turegtest1jdw36xw5sqvxaz2rxfsnnqzaszw9eczvj4l50s227274g2hsxdwdvf9jsqq3khvgckk506d6agmy62uaxdmq07ejz3nk2x09t4uqd2me9xumfxafk2xgwa9usnj0l2vmae8vrnk69pf6qesulujt9';
+
 void main() {
+  group('zcashAddressIsTransparent', () {
+    test('a P2PKH or P2SH address of any network is transparent', () {
+      for (final address in [
+        't1HsdDMzmJfq4vc7T17XYjEkLMLvbgM1fCi',
+        't3JZe8uVCra9T1mot8DC99s7GVsDKFy2Xa2',
+        'tm9iNYCVAhLLa4rJtfqqHauR5xL1REdpiDs',
+        't26YqBabLj2kpZUPd3xCBhVHucMSV83GWSw',
+      ]) {
+        expect(zcashAddressIsTransparent(address), isTrue, reason: address);
+      }
+    });
+
+    test('a TEX address of any network is transparent', () {
+      for (final address in [
+        'tex1s2rt77ggv6q989lr49rkgzmh5slsksa9khdgte',
+        'textest1qqqsyqcyq5rqwzqfpg9scrgwpugpzysncazv4p',
+        'texregtest1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnjtjj64',
+      ]) {
+        expect(zcashAddressIsTransparent(address), isTrue, reason: address);
+      }
+    });
+
+    test('a Unified Address with a transparent receiver is not', () {
+      expect(zcashAddressIsTransparent(_r2MainnetWithTransparent), isFalse);
+      expect(zcashAddressIsTransparent(_r2RegtestWithTransparent), isFalse);
+    });
+
+    test('an address that does not decode is not', () {
+      for (final address in [
+        // A checksum that does not match, of a P2PKH address and a TEX one.
+        't1HsdDMzmJfq4vc7T17XYjEkLMLvbgM1fCj',
+        'tex1s2rt77ggv6q989lr49rkgzmh5slsksa9khdgtq',
+        'tmExampleTransparentAddress',
+        'zs1a',
+      ]) {
+        expect(zcashAddressIsTransparent(address), isFalse, reason: address);
+      }
+    });
+  });
+
   group('ProposalRecipient', () {
     test('constructs a valid sapling recipient with a memo', () {
       final recipient = ProposalRecipient(

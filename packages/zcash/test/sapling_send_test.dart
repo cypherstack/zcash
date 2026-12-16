@@ -5,6 +5,12 @@ import 'package:zcash/zcash.dart';
 
 final _anchor = '44' * 32;
 final _otherPoolAnchor = '55' * 32;
+// A regtest P2PKH address.
+const _transparentRecipient = 'tm9iNYCVAhLLa4rJtfqqHauR5xL1REdpiDs';
+// ZIP 316 Revision 2, an Orchard receiver and a P2PKH one, expiring at
+// height 4000000: such an address starts with "tu".
+const _r2RecipientWithTransparent =
+    'turegtest1jdw36xw5sqvxaz2rxfsnnqzaszw9eczvj4l50s227274g2hsxdwdvf9jsqq3khvgckk506d6agmy62uaxdmq07ejz3nk2x09t4uqd2me9xumfxafk2xgwa9usnj0l2vmae8vrnk69pf6qesulujt9';
 
 ZcashScannedNote _note({
   required int value,
@@ -390,7 +396,7 @@ void main() {
       expect(
         () => SaplingSendPlan.fromScan(
           scan: _scan(notes: [_note(value: 100000, nullifier: 'ab' * 32)]),
-          recipientAddress: 'tmExampleTransparentAddress',
+          recipientAddress: _transparentRecipient,
           changeAddress: 'zregtestsapling1mine',
           amountZatoshis: 50000,
           targetHeight: 200,
@@ -407,10 +413,24 @@ void main() {
       );
     });
 
+    test('a memo to a Unified Address with a transparent receiver is kept', () {
+      final plan = SaplingSendPlan.fromScan(
+        scan: _scan(notes: [_note(value: 100000, nullifier: 'ab' * 32)]),
+        recipientAddress: _r2RecipientWithTransparent,
+        changeAddress: 'zregtestsapling1mine',
+        amountZatoshis: 50000,
+        targetHeight: 200,
+        feeForSpends: _stubFee,
+        memo: Uint8List.fromList([1, 2, 3]),
+      );
+
+      expect(plan.memoHex, '010203');
+    });
+
     test('a transparent recipient without a memo is still a payment', () {
       final plan = SaplingSendPlan.fromScan(
         scan: _scan(notes: [_note(value: 100000, nullifier: 'ab' * 32)]),
-        recipientAddress: 'tmExampleTransparentAddress',
+        recipientAddress: _transparentRecipient,
         changeAddress: 'zregtestsapling1mine',
         amountZatoshis: 50000,
         targetHeight: 200,
