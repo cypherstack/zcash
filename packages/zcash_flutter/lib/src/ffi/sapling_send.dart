@@ -30,7 +30,7 @@ SaplingPreparedSend prepareNativeSaplingSend({
     throw StateError(
       'prepareNativeSaplingSend is experimental and native-backed; set '
       'allowExperimentalSaplingBuild: true to opt in. It requires a native '
-      'library built with the off-by-default sapling-spend-build feature, and '
+      'library built with the sapling-spend-build feature, and '
       'it does not broadcast: the caller submits the transaction and is '
       'responsible for not spending its notes again until it is mined.',
     );
@@ -55,9 +55,8 @@ SaplingPreparedSend prepareNativeSaplingSend({
       resolvedOutputParamsPath == null ||
       resolvedOutputParamsPath.isEmpty) {
     throw ArgumentError(
-      'prepareNativeSaplingSend requires the Sapling MPC proving parameters. '
-      'Without them the build produces placeholder proofs and the transaction '
-      'can never be broadcast, which is a worse answer than this one.',
+      'prepareNativeSaplingSend requires the Sapling MPC proving parameters, '
+      'without which the build is refused.',
     );
   }
 

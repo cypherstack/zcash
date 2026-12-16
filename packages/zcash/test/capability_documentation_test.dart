@@ -40,8 +40,8 @@ void main() {
         ),
         CapabilityStatus.unsupported,
         reason:
-            'Sapling build is experimental-gated and produces placeholder '
-            'proofs; the default build is unsupported.',
+            'Sapling build is experimental-gated and needs the Sapling '
+            'parameters; the default build is unsupported.',
       );
     });
 

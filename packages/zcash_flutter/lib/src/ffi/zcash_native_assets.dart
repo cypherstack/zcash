@@ -530,9 +530,8 @@ SaplingBuildResult zcashNativeBuildSaplingTransaction({
     throw StateError(
       'zcashNativeBuildSaplingTransaction is experimental and native-backed; '
       'set allowExperimentalSaplingBuild: true to opt in. It requires a native '
-      'library built with the off-by-default sapling-spend-build feature, and '
-      'without caller-supplied MPC parameters produces placeholder '
-      '(non-consensus-valid) proofs.',
+      'library built with the sapling-spend-build feature, and the Sapling '
+      'spend and output parameters, without which the build is refused.',
     );
   }
   final requestJson = encodeSaplingBuildRequest(

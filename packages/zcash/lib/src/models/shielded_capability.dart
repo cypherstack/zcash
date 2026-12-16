@@ -124,7 +124,7 @@ class ShieldedCapabilityMatrix {
       status: CapabilityStatus.unsupported,
       proof: 'Off by default; sapling-spend-build builds Sapling spends.',
       boundary:
-          'Proofs are placeholders unless the Sapling MPC parameters are supplied.',
+          'Needs the Sapling MPC parameters; without them the build is refused.',
     ),
     ShieldedCapability(
       pool: ShieldedPool.orchard,

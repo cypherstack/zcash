@@ -568,8 +568,8 @@ SaplingBuildResult buildNativeSaplingTransaction({
     throw StateError(
       'buildNativeSaplingTransaction is experimental and native-backed; set '
       'allowExperimentalSaplingBuild: true to opt in. It requires a native '
-      'library built with the off-by-default sapling-spend-build feature, and '
-      'even then produces placeholder (non-consensus-valid) proofs.',
+      'library built with the sapling-spend-build feature, and the Sapling '
+      'spend and output parameters, without which the build is refused.',
     );
   }
   final ffi = bindings ?? ZcashFfiBindings.instance;
@@ -613,7 +613,7 @@ SaplingFeeQuote quoteNativeSaplingFee({
     throw StateError(
       'quoteNativeSaplingFee is experimental and native-backed; set '
       'allowExperimentalSaplingBuild: true to opt in. It requires a native '
-      'library built with the off-by-default sapling-spend-build feature, '
+      'library built with the sapling-spend-build feature, '
       'behind the same gate as the build it prices.',
     );
   }

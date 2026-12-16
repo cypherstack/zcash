@@ -1979,7 +1979,7 @@ fn scanned_sapling_note_is_directly_buildable() {
     let note_value = note["value"].as_u64().expect("value");
     assert_eq!(note_value, value);
 
-    let request = serde_json::json!({
+    let mut request = serde_json::json!({
         "sapling_build_version": 1,
         "network": "regtest",
         "target_height": 10,
@@ -1994,19 +1994,24 @@ fn scanned_sapling_note_is_directly_buildable() {
             "anchor": anchor,
         }],
         "outputs": [{"address": recipient, "value_zatoshis": value - fee}],
-    })
-    .to_string();
+    });
 
-    let built = build_json(&request);
-    assert_eq!(built["status"], "ok", "build should succeed: {built}");
-    assert_eq!(built["sapling"]["spends"], 1);
-    assert_eq!(built["total_spent_zatoshis"], value);
-    assert_eq!(built["fee_zatoshis"], fee);
-    assert_eq!(built["proof_validity"], "placeholder");
+    // Without the parameters the note is quoted, and a build is refused: the
+    // mock prover is for the crate's own tests only.
+    let built = build_json(&request.to_string());
+    assert_eq!(built["status"], "error", "{built}");
+    assert_eq!(built["category"], "sapling_params_required", "{built}");
     assert!(
         !built.to_string().contains(TEST_SEED_HEX),
         "build output must not echo the seed"
     );
+
+    request["quote_only"] = Value::Bool(true);
+    let quote = build_json(&request.to_string());
+    assert_eq!(quote["status"], "ok", "quote should succeed: {quote}");
+    assert_eq!(quote["sapling_spends"], 1);
+    assert_eq!(quote["total_input_zatoshis"], value);
+    assert_eq!(quote["fee_zatoshis"], fee);
 }
 
 #[test]

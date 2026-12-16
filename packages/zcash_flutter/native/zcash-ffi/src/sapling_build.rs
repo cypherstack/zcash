@@ -3,6 +3,7 @@ use super::prover_shims::BuildRng;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use sapling::keys::FullViewingKey;
+#[cfg(test)]
 use sapling::prover::mock::{MockOutputProver, MockSpendProver};
 use sapling::value::NoteValue;
 use sapling::{Anchor, CommitmentTree, IncrementalWitness, MerklePath, Node, Note, Rseed};
@@ -341,9 +342,19 @@ pub fn build_sapling_transaction_json(request: &Value) -> Result<Value, BuildErr
             .as_bool()
             .ok_or_else(|| err("invalid_request", "quote_only must be a boolean"))?,
     };
+    // A seed makes a broadcastable build reproducible, so only test builds accept it.
     let rng_seed = match request.get("rng_seed") {
         None => None,
+        #[cfg(any(test, feature = "deterministic-build-rng"))]
         Some(_) => Some(read_hex32_as(request, "rng_seed", "invalid_rng_seed")?),
+        #[cfg(not(any(test, feature = "deterministic-build-rng")))]
+        Some(_) => {
+            return Err(err(
+                "rng_seed_not_permitted",
+                "rng_seed makes a broadcastable build reproducible and is refused \
+                     outside a library compiled with the deterministic-build-rng feature",
+            ))
+        }
     };
 
     let seed_hex = request
@@ -777,6 +788,9 @@ fn build_generic<P: Parameters + Copy>(
                 .map_err(map_build_error)?;
             (result, "real")
         }
+        // Mock proofs are for this crate's tests. Anything else signs only
+        // over real proofs, so a build without the parameters is refused.
+        #[cfg(test)]
         None => {
             let result = builder
                 .build(
@@ -790,6 +804,14 @@ fn build_generic<P: Parameters + Copy>(
                 )
                 .map_err(map_build_error)?;
             (result, "placeholder")
+        }
+        #[cfg(not(test))]
+        None => {
+            return Err(err(
+                "sapling_params_required",
+                "spend_params_path and output_params_path are required to build; \
+                     only a quote_only request may leave them out",
+            ))
         }
     };
     let tx = result.transaction();

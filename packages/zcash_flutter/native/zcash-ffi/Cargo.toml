@@ -83,8 +83,6 @@ sapling-spend-build = [
     "dep:secp256k1",
     "zcash_primitives/transparent-inputs",
     "dep:zcash_proofs",
-    # Mock prover fallback (placeholder proofs) when no Sapling parameters are supplied.
-    "sapling/test-dependencies",
     "zcash_primitives/non-standard-fees",
     "zcash_protocol/local-consensus",
 ]

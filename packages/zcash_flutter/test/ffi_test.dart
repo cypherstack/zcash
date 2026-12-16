@@ -2693,7 +2693,7 @@ void main() {
           isA<ArgumentError>().having(
             (error) => error.message.toString(),
             'message',
-            contains('placeholder proofs'),
+            contains('without which the build is refused'),
           ),
         ),
       );

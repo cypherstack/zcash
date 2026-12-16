@@ -88,7 +88,7 @@ ShieldingPreparedSend prepareNativeShieldingSend({
     throw StateError(
       'prepareNativeShieldingSend is experimental and native-backed; set '
       'allowExperimentalBuild: true to opt in. It requires a native library '
-      'built with the off-by-default feature for the destination pool '
+      'built with the feature for the destination pool '
       '(ironwood-tx-build or sapling-spend-build), and it does not broadcast.',
     );
   }
@@ -135,9 +135,8 @@ ShieldingPreparedSend prepareNativeShieldingSend({
       ((spendParamsPath ?? '').isEmpty || (outputParamsPath ?? '').isEmpty)) {
     throw ShieldingException(
       ShieldingRefusal.noSaplingParameters,
-      'shielding into Sapling needs the Sapling MPC proving parameters. '
-      'Without them the build produces placeholder proofs and the transaction '
-      'can never be broadcast, which is a worse answer than this one',
+      'shielding into Sapling needs the Sapling MPC proving parameters, '
+      'without which the build is refused',
     );
   }
 
