@@ -9,12 +9,13 @@
   heights (`Zip318PlannedTransfer`); the notes that fund a transfer as they
   are (`directFunding`); what stays in Orchard; and the fees. zcash_flutter's
   `planNativeZip318Migration` returns one.
-- `LightwalletdClient.getBlockRange` no longer puts `rpcTimeout` on the whole
-  stream. A range is as long as its blocks are big, and one of full blocks
-  over a slow link or Tor did not arrive within the deadline, so a scan
-  failed at the same height on every refresh. The stream fails with a
-  `TimeoutException` when a block does not come within `rpcTimeout` of the
-  one before it, or of the request.
+- `LightwalletdClient.getBlockRange` and `getBlockRangeByHeight` fail when a
+  block does not come within `rpcTimeout` of the one before it, or of the
+  request, where 0.0.8 waited for as long as the server took. The
+  deadline is on each block, not on the whole stream: a range is as long
+  as its blocks are big, and one of full blocks over a slow link or Tor
+  takes longer than any one deadline. The stream fails with a
+  `LightwalletdClientException` whose `cause` is a `TimeoutException`.
 - `Socks5Proxy` takes an optional `username` and `password`, which the
   connector offers with RFC 1929 authentication instead of none. Tor gives
   each pair of credentials circuits of its own, so a client made with a
@@ -67,12 +68,11 @@
   before but still serves the block they end on.
   `forgetIronwoodWitnesses` drops them, and
   `IronwoodNoteStore.replaceWitnesses` sets a store's witnesses.
-- `LightwalletdClient` takes `socksProxy`, a `Socks5Proxy` without
-  authentication, such as the one Tor listens on. The proxy is given the
-  host name and resolves it, so no DNS query leaves the machine, and TLS
-  is negotiated with the server through the tunnel. A proxy that fails the
-  handshake throws `Socks5Exception`. The package now depends on `http2`
-  (`^2.3.1`).
+- `LightwalletdClient` takes `socksProxy`, a `Socks5Proxy` such as the one
+  Tor listens on. The proxy is given the host name and resolves it, so no
+  DNS query leaves the machine, and TLS is negotiated with the server
+  through the tunnel. A proxy that fails the handshake throws
+  `Socks5Exception`. The package now depends on `http2` (`^2.3.1`).
 - `IronwoodPendingSendState.dropSettledTransactions` empties the
   transaction of each pending send mined at least `settledConfirmations`
   (100) blocks below `chainHeight`, and records the height it was mined at
@@ -135,10 +135,8 @@
   such payments (`addPreparedPayment`, `requireBroadcastablePayment`),
   including those to a transparent or Sapling recipient.
 - Breaking: `LightwalletdClient` gives `getInfo`, `getLatestBlock`,
-  `getBlock`, `getBlockRange`, `getBlockRangeByHeight`, `getTaddressUtxos`
-  and `getAddressUtxos` a gRPC timeout of `rpcTimeout`, 30 seconds by
-  default, where 0.0.8 set none. A block-range stream is one call, so one
-  that runs longer than that fails with a deadline error.
+  `getBlock`, `getTaddressUtxos` and `getAddressUtxos` a gRPC timeout of
+  `rpcTimeout`, 30 seconds by default, where 0.0.8 set none.
   `LightwalletdClient` and `LightwalletdClient.fromStub` take
   `rpcTimeout`.
 - `ZcashTransparentState` keeps a wallet's transparent receivers
