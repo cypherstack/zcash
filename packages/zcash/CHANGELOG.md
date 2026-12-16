@@ -1,3 +1,30 @@
+## 0.0.10
+
+- `zcashAddressIsTransparent` decodes the address: a P2PKH or P2SH address
+  of mainnet, testnet or regtest, or a ZIP 320 TEX address, is
+  transparent, and nothing else is. It took every address that starts with
+  `t` to be one, so a memo to a ZIP 316 Revision 2 Unified Address with a
+  transparent receiver, which starts with `tu`, was refused: by
+  `parseZcashUri` and `formatZcashUri`, and by `IronwoodSendPlan` and
+  `SaplingSendPlan`, though the payment goes to the address's Orchard or
+  Sapling receiver. A Unified Address whose only receiver is transparent is
+  no longer refused a memo when a request is read; `resolveProposalOutput`
+  refuses it when the payment is routed.
+- `fetchAddressUtxosInPages` stops at the first output above `chainHeight`
+  and returns the outputs before it, where it failed. lightwalletd puts no
+  upper height on the outputs it gives, so a block that paid the wallet
+  between the tip read and the outputs read failed the transparent refresh;
+  its output is now read by the next refresh.
+- `ShieldedCapabilityMatrix.current` says a native Sapling transaction
+  build needs the Sapling parameters and is refused without them, as it is
+  in zcash_flutter 0.0.4. It said the build made placeholder proofs
+  without them.
+- The 0.0.9 entries are corrected. `getBlockRange` and
+  `getBlockRangeByHeight` have no gRPC deadline in 0.0.9, which its Breaking
+  entry said they had, but one of `rpcTimeout` on each block, where 0.0.8
+  had none; and `socksProxy` takes a `Socks5Proxy` with credentials as well
+  as one without.
+
 ## 0.0.9
 
 - `Zip318MigrationPlan` reads a migration of Orchard funds to Ironwood as

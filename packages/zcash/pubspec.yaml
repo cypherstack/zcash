@@ -2,7 +2,7 @@ name: zcash
 description: >-
   Pure Dart Zcash models and node clients for Zebra and zcashd JSON-RPC and
   lightwalletd gRPC, plus the wallet value objects shared with zcash_flutter.
-version: 0.0.9
+version: 0.0.10
 repository: https://github.com/cypherstack/zcash/tree/main/packages/zcash
 issue_tracker: https://github.com/cypherstack/zcash/issues
 topics:

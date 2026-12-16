@@ -1,3 +1,29 @@
+## 0.0.4
+
+- Needs `zcash` 0.0.10 (`zcash: ^0.0.10`).
+- The Ironwood and Sapling builders spend a Sapling note sent to the
+  account's internal key, as change is (ZIP 32), and sign it with the
+  internal spending key. They refused such a note with `note_not_spendable`,
+  so Sapling change could not be spent or moved into Ironwood.
+- The build hook takes `manifest_dir` and `cargo_profile` from
+  `hooks.user_defines.zcash_flutter`, as it takes `enabled`. The
+  `ZCASH_FFI_MANIFEST_DIR` and `ZCASH_FFI_CARGO_PROFILE` variables it read
+  never reached it: the hook runner starts a hook with only the variables of
+  its own list, so the bundled crate was always built, for release.
+- `buildNativeSaplingTransaction` refuses `rngSeedHex` with
+  `rng_seed_not_permitted` unless the native library is built with the
+  test-only `deterministic-build-rng` feature, as the Ironwood, Orchard and
+  ZIP 318 builders do, and refuses to build without the spend and output
+  parameters (`sapling_params_required`); a quote needs none. It signed with
+  randomness from the caller's seed, and over mock proofs when it had no
+  parameters. The `sapling-spend-build` feature no longer enables
+  `sapling-crypto`'s `test-dependencies`, which put the mock prover and
+  `proptest` in the library.
+- The Ironwood and Sapling builders refuse an output to a ZIP 320 TEX
+  address from a transaction that spends shielded notes
+  (`tex_from_shielded_inputs`), and a memo for a transparent output
+  (`memo_to_transparent_output`), which they dropped.
+
 ## 0.0.3
 
 - Needs `zcash` 0.0.9 (`zcash: ^0.0.9`), whose changes several of the

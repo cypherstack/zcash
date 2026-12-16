@@ -3,7 +3,7 @@ description: >-
   Zcash wallet operations for Flutter and Dart over the bundled zcash-ffi
   Rust crate: key derivation, compact-block scanning, transaction building
   and lightwalletd sync.
-version: 0.0.3
+version: 0.0.4
 repository: https://github.com/cypherstack/zcash/tree/main/packages/zcash_flutter
 issue_tracker: https://github.com/cypherstack/zcash/issues
 topics:
@@ -17,7 +17,7 @@ environment:
   sdk: '>=3.10.0 <4.0.0'
 
 dependencies:
-  zcash: ^0.0.9
+  zcash: ^0.0.10
   ffi: ^2.1.0
   hooks: ^2.2.0
   code_assets: '>=1.2.1 <3.0.0'
