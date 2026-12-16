@@ -205,7 +205,9 @@ List<ZcashTransparentSpendObservation> _spendsIn(
 /// height and reads it again whole. A height with a page of outputs to
 /// itself is read again with a page twice as large, up to [maxPageSize].
 /// [maxUtxos], when set, bounds them all, and [chainHeight], when set, is
-/// the height of the tip they are read at: an output above it is refused.
+/// the height of the tip they are read at: the read stops at the first
+/// output above it, which a block mined since the tip was read can pay, and
+/// leaves it to the next read.
 ///
 /// A full page that goes on past the height it starts at has to give an
 /// output the pages before it did not: none of them read past that height.
@@ -255,10 +257,7 @@ Future<List<GetAddressUtxosReply>> fetchAddressUtxosInPages({
         );
       }
       if (chainHeight != null && height > chainHeight) {
-        throw ZcashModelException(
-          'lightwalletd returned an unspent output at height $height, above '
-          'the chain tip at $chainHeight',
-        );
+        return byOutpoint.values.toList(growable: false);
       }
       previous = height;
       final outpoint = '${_hex(reply.txid)}:${reply.index}';

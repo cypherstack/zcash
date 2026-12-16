@@ -440,8 +440,8 @@ void main() {
       expect(node.pages(), 2);
     });
 
-    test('refuses an output above the chain tip, which bounds a node that '
-        'makes up new outputs for every page', () async {
+    test('stops at the chain tip, which bounds a node that makes up new '
+        'outputs for every page', () async {
       final atTip = server([utxo(1, 10), utxo(2, 40)]);
       expect(
         await fetchAddressUtxosInPages(
@@ -456,26 +456,32 @@ void main() {
       final node = endless(
         (startHeight) => [utxo(++id, startHeight), utxo(++id, startHeight + 1)],
       );
-      await expectLater(
-        fetchAddressUtxosInPages(
-          addresses: const ['tmDefaultAccountAddress'],
-          fetchPage: node.fetch,
-          pageSize: 2,
-          chainHeight: 100,
-        ),
-        throwsA(
-          isA<ZcashModelException>().having(
-            (e) => e.message,
-            'message',
-            contains('at height 101, above the chain tip at 100'),
-          ),
-        ),
+      final read = await fetchAddressUtxosInPages(
+        addresses: const ['tmDefaultAccountAddress'],
+        fetchPage: node.fetch,
+        pageSize: 2,
+        chainHeight: 100,
       );
       expect(node.pages(), 101);
+      expect(read, hasLength(201));
+      expect(read.last.height.toInt(), 100);
+    });
+
+    test('leaves an output of a block mined after the tip was read to the '
+        'next read', () async {
+      // An honest node: the tip read first was 40, then block 41 paid the
+      // wallet.
+      final node = server([utxo(1, 10), utxo(2, 40), utxo(3, 41)]);
+      final read = await fetchAddressUtxosInPages(
+        addresses: const ['tmDefaultAccountAddress'],
+        fetchPage: node.fetch,
+        chainHeight: 40,
+      );
+      expect([for (final reply in read) reply.height.toInt()], [10, 40]);
     });
 
     test('reads the outputs of a lightwalletd refresh up to the tip it read '
-        'first', () async {
+        'first, and leaves those of a block mined since to the next', () async {
       final state = ZcashTransparentState.fromAccount(
         account: ZcashAccountMetadata(
           network: ZcashAddressNetwork.regtest,
@@ -505,43 +511,59 @@ void main() {
           orchard: ZcashOrchardViewingKey(available: true),
         ),
       );
-      var id = 0;
-      final client = _EndlessUtxoClient(
+      // The tip read first is 100, and block 101 then paid the wallet.
+      CompactBlock block(int height, {List<CompactTx> vtx = const []}) =>
+          CompactBlock()
+            ..height = Int64(height)
+            ..hash = _bytes(height)
+            ..vtx.addAll(vtx);
+      final client = _UtxoClient(
         tipHeight: 100,
-        page: (startHeight) => [
-          utxo(++id, startHeight),
-          utxo(++id, startHeight + 1),
-        ],
+        utxos: [utxo(1, 90), utxo(2, 101)],
+        blocks: {
+          90: block(
+            90,
+            vtx: [
+              CompactTx()
+                ..index = Int64.ZERO
+                ..txid = _bytes(1)
+                ..vout.add(
+                  TxOut()
+                    ..value = Int64(1000)
+                    ..scriptPubKey = [0x51],
+                ),
+            ],
+          ),
+          100: block(100),
+        },
       );
 
-      await expectLater(
-        fetchTransparentRefreshFromLightwalletd(
-          state: state,
-          client: client,
-          maxUtxos: null,
-          utxoPageSize: 2,
-        ),
-        throwsA(
-          isA<ZcashModelException>().having(
-            (e) => e.message,
-            'message',
-            contains('above the chain tip at 100'),
-          ),
-        ),
+      final refresh = await fetchTransparentRefreshFromLightwalletd(
+        state: state,
+        client: client,
+        utxoPageSize: 2,
       );
-      expect(client.pages, 101);
+      expect(refresh.chainHeight, 100);
+      expect(
+        [for (final output in refresh.unspentOutputs) output.protocolTxid],
+        ['01' * 32],
+      );
     });
   });
 }
 
-/// A lightwalletd server at [tipHeight] that answers every request for
-/// unspent outputs with a full page from [page], up to 1000 of them.
-class _EndlessUtxoClient implements LightwalletdClient {
-  _EndlessUtxoClient({required this.tipHeight, required this.page});
+/// A lightwalletd server at [tipHeight] with [utxos], in height order, and
+/// [blocks].
+class _UtxoClient implements LightwalletdClient {
+  _UtxoClient({
+    required this.tipHeight,
+    required this.utxos,
+    required this.blocks,
+  });
 
   final int tipHeight;
-  final List<GetAddressUtxosReply> Function(int startHeight) page;
-  int pages = 0;
+  final List<GetAddressUtxosReply> utxos;
+  final Map<int, CompactBlock> blocks;
 
   @override
   Future<BlockID> getLatestBlock() async =>
@@ -552,10 +574,13 @@ class _EndlessUtxoClient implements LightwalletdClient {
     List<String> addresses, {
     int startHeight = 0,
     int maxEntries = 0,
-  }) async {
-    if (++pages > 1000) throw StateError('read without end');
-    return page(startHeight).take(maxEntries).toList();
-  }
+  }) async => utxos
+      .where((reply) => reply.height.toInt() >= startHeight)
+      .take(maxEntries)
+      .toList();
+
+  @override
+  Future<CompactBlock> getBlock(BlockID id) async => blocks[id.height.toInt()]!;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
