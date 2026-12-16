@@ -1030,9 +1030,29 @@ fn populate<P: Parameters + Copy>(
             .map_err(|_| err("invalid_input", "could not add transparent input"))?;
     }
 
+    let shielded_spends = !req.sapling_spends.is_empty()
+        || !req.orchard_spends.is_empty()
+        || !req.ironwood_spends.is_empty();
     for output in &req.outputs {
         match decode_output_address(&params, &output.address)? {
-            OutputDestination::Transparent(to) => builder
+            // ZIP 320: a TEX address is paid only from transparent inputs.
+            OutputDestination::Tex(_) if shielded_spends => {
+                return Err(err(
+                    "tex_from_shielded_inputs",
+                    "a TEX address is paid only from transparent inputs (ZIP 320), \
+                         and this transaction spends shielded notes",
+                ))
+            }
+            // A transparent output has nowhere to put a memo.
+            OutputDestination::Transparent(_) | OutputDestination::Tex(_)
+                if output.memo != MemoBytes::empty() =>
+            {
+                return Err(err(
+                    "memo_to_transparent_output",
+                    "a transparent output cannot carry a memo",
+                ))
+            }
+            OutputDestination::Transparent(to) | OutputDestination::Tex(to) => builder
                 .add_transparent_output(&to, zatoshis(output.value, "value_zatoshis")?)
                 .map_err(|_| err("invalid_output", "could not add transparent output"))?,
             OutputDestination::Sapling(pa) => {
@@ -1959,6 +1979,8 @@ fn ironwood_recipient<P: Parameters + Copy>(
 
 enum OutputDestination {
     Transparent(TransparentAddress),
+    /// A ZIP 320 TEX address, paid at its P2PKH address.
+    Tex(TransparentAddress),
     Sapling(sapling::PaymentAddress),
 }
 
@@ -1968,9 +1990,9 @@ fn decode_output_address<P: Parameters>(
 ) -> Result<OutputDestination, BuildError> {
     match Address::decode(params, address) {
         Some(Address::Transparent(t)) => Ok(OutputDestination::Transparent(t)),
-        Some(Address::Tex(hash)) => Ok(OutputDestination::Transparent(
-            TransparentAddress::PublicKeyHash(hash),
-        )),
+        Some(Address::Tex(hash)) => Ok(OutputDestination::Tex(TransparentAddress::PublicKeyHash(
+            hash,
+        ))),
         Some(Address::Sapling(pa)) => Ok(OutputDestination::Sapling(*pa)),
         Some(Address::Unified(_)) => Err(err(
             "unsupported_shielded_output",

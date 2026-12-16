@@ -4161,6 +4161,85 @@ fn build_ironwood_transaction_spends_sapling_notes_of_both_scopes_with_supplied_
     ));
 }
 
+/// The P2PKH hash 00 01 .. 13 as a regtest TEX address (ZIP 320), and as the
+/// P2PKH address that it pays.
+#[cfg(any(feature = "ironwood-tx-build", feature = "sapling-spend-build"))]
+const REGTEST_TEX_ADDRESS: &str = "texregtest1qqqsyqcyq5rqwzqfpg9scrgwpugpzysnjtjj64";
+#[cfg(any(feature = "ironwood-tx-build", feature = "sapling-spend-build"))]
+const REGTEST_TEX_P2PKH_ADDRESS: &str = "tm9iNYCVAhLLa4rJtfqqHauR5xL1REdpiDs";
+
+#[cfg(feature = "ironwood-tx-build")]
+fn ironwood_quote_paying(spends: &str, output: &str) -> Value {
+    let to = regtest_unified_address();
+    let (tree_hex, _) = ironwood_build::test_tree_fixture(1);
+    build_ironwood_value(&format!(
+        r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
+             "ironwood_tree":"{tree_hex}","seed":"{TEST_SEED_HEX}","account":0,
+             "spend_params_path":"/nonexistent/spend",
+             "output_params_path":"/nonexistent/output","quote_only":true,
+             {spends},"outputs":[{output}],
+             "ironwood_output":{{"address":"{to}"}}}}"#
+    ))
+}
+
+/// ZIP 320: a TEX address is paid only by a transaction with transparent
+/// inputs alone.
+#[test]
+#[cfg(feature = "ironwood-tx-build")]
+fn build_ironwood_transaction_pays_a_tex_address_only_from_transparent_inputs() {
+    let transparent = format!(
+        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}]"#,
+        txid = "22".repeat(32),
+        sk = BUILD_TEST_SECRET_KEY,
+    );
+    let shielded = format!(
+        r#""sapling_spends":[{}]"#,
+        sapling_spends_of_both_scopes(&[0])
+    );
+    let tex = format!(r#"{{"address":"{REGTEST_TEX_ADDRESS}","value_zatoshis":10000}}"#);
+
+    let v = ironwood_quote_paying(&transparent, &tex);
+    assert_eq!(v["status"], "ok", "{v}");
+
+    let v = ironwood_quote_paying(&shielded, &tex);
+    assert_eq!(v["status"], "error", "{v}");
+    assert_eq!(v["category"], "tex_from_shielded_inputs", "{v}");
+
+    let p2pkh = format!(r#"{{"address":"{REGTEST_TEX_P2PKH_ADDRESS}","value_zatoshis":10000}}"#);
+    let v = ironwood_quote_paying(&shielded, &p2pkh);
+    assert_eq!(v["status"], "ok", "{v}");
+}
+
+#[test]
+#[cfg(feature = "ironwood-tx-build")]
+fn build_ironwood_transaction_refuses_a_memo_on_a_transparent_output() {
+    let transparent = format!(
+        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}]"#,
+        txid = "22".repeat(32),
+        sk = BUILD_TEST_SECRET_KEY,
+    );
+    for address in [REGTEST_TEX_P2PKH_ADDRESS, REGTEST_TEX_ADDRESS] {
+        let v = ironwood_quote_paying(
+            &transparent,
+            &format!(r#"{{"address":"{address}","value_zatoshis":10000,"memo":"6869"}}"#),
+        );
+        assert_eq!(v["status"], "error", "{address}: {v}");
+        assert_eq!(
+            v["category"], "memo_to_transparent_output",
+            "{address}: {v}"
+        );
+    }
+
+    // The empty memo (ZIP 302) is no memo, so it is not refused.
+    let v = ironwood_quote_paying(
+        &transparent,
+        &format!(
+            r#"{{"address":"{REGTEST_TEX_P2PKH_ADDRESS}","value_zatoshis":10000,"memo":"f6"}}"#
+        ),
+    );
+    assert_eq!(v["status"], "ok", "{v}");
+}
+
 #[cfg(feature = "ironwood-tx-build")]
 fn orchard_spend_fragment(value: u64, nonce: u8) -> String {
     let (recipient, rseed, rho, witness, anchor) = ironwood_build::test_orchard_note_fixture(
@@ -5705,6 +5784,61 @@ fn build_sapling_transaction_spends_notes_of_both_scopes() {
     let mut expected: Vec<String> = notes.into_iter().map(|note| note.3).collect();
     expected.sort();
     assert_eq!(spent, expected);
+}
+
+#[cfg(feature = "sapling-spend-build")]
+fn sapling_quote_paying(spends: &str, output: &str) -> Value {
+    build_sapling_value(&format!(
+        r#"{{"sapling_build_version":1,"network":"regtest","target_height":10,
+             "quote_only":true,"fee_zatoshis":10000,"seed":"{TEST_SEED_HEX}","account":0,
+             {spends},"outputs":[{output}]}}"#
+    ))
+}
+
+/// ZIP 320: a TEX address is paid only by a transaction with transparent
+/// inputs alone.
+#[test]
+#[cfg(feature = "sapling-spend-build")]
+fn build_sapling_transaction_pays_a_tex_address_only_from_transparent_inputs() {
+    let transparent = format!(
+        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}]"#,
+        txid = "33".repeat(32),
+        sk = BUILD_TEST_SECRET_KEY,
+    );
+    let shielded = r#""spend_notes":[{"value_zatoshis":100000}]"#;
+    let tex = format!(r#"{{"address":"{REGTEST_TEX_ADDRESS}","value_zatoshis":10000}}"#);
+
+    let v = sapling_quote_paying(&transparent, &tex);
+    assert_eq!(v["status"], "ok", "{v}");
+
+    let v = sapling_quote_paying(shielded, &tex);
+    assert_eq!(v["status"], "error", "{v}");
+    assert_eq!(v["category"], "tex_from_shielded_inputs", "{v}");
+
+    let p2pkh = format!(r#"{{"address":"{REGTEST_TEX_P2PKH_ADDRESS}","value_zatoshis":10000}}"#);
+    let v = sapling_quote_paying(shielded, &p2pkh);
+    assert_eq!(v["status"], "ok", "{v}");
+}
+
+#[test]
+#[cfg(feature = "sapling-spend-build")]
+fn build_sapling_transaction_refuses_a_memo_on_a_transparent_output() {
+    let transparent = format!(
+        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}]"#,
+        txid = "33".repeat(32),
+        sk = BUILD_TEST_SECRET_KEY,
+    );
+    for address in [REGTEST_TEX_P2PKH_ADDRESS, REGTEST_TEX_ADDRESS] {
+        let v = sapling_quote_paying(
+            &transparent,
+            &format!(r#"{{"address":"{address}","value_zatoshis":10000,"memo":"6869"}}"#),
+        );
+        assert_eq!(v["status"], "error", "{address}: {v}");
+        assert_eq!(
+            v["category"], "memo_to_transparent_output",
+            "{address}: {v}"
+        );
+    }
 }
 
 #[test]

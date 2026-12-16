@@ -250,6 +250,23 @@ fn populate<P: Parameters + Copy>(
     for output in outputs {
         let value = zatoshis(output.value.unwrap_or(remainder_value), "value_zatoshis")?;
         match Address::decode(&params, &output.address) {
+            // ZIP 320: a TEX address is paid only from transparent inputs.
+            Some(Address::Tex(_)) if !prepared.is_empty() => {
+                return Err(err(
+                    "tex_from_shielded_inputs",
+                    "a TEX address is paid only from transparent inputs (ZIP 320), \
+                         and this transaction spends shielded notes",
+                ))
+            }
+            // A transparent output has nowhere to put a memo.
+            Some(Address::Transparent(_)) | Some(Address::Tex(_))
+                if output.memo != MemoBytes::empty() =>
+            {
+                return Err(err(
+                    "memo_to_transparent_output",
+                    "a transparent output cannot carry a memo",
+                ))
+            }
             Some(Address::Transparent(t)) => {
                 builder
                     .add_transparent_output(&t, value)

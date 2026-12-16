@@ -31,8 +31,8 @@ class TransparentBuildOutput {
 
   final int valueZatoshis;
 
-  /// Used by shielded destinations in the mixed-pool Ironwood builder. The
-  /// transparent-only builder rejects/ignores no memo because this stays null.
+  /// For a Sapling destination of the Ironwood builder. The builder refuses a
+  /// memo for a transparent destination (`memo_to_transparent_output`).
   final String? memoHex;
 
   const TransparentBuildOutput({
