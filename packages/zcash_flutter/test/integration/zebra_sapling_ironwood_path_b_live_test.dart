@@ -565,6 +565,207 @@ void main() {
               'ZCASH_SAPLING_SPEND_PARAMS, and ZCASH_SAPLING_OUTPUT_PARAMS',
     timeout: const Timeout(Duration(minutes: 12)),
   );
+
+  test(
+    'moves Sapling change paid to the internal key into Ironwood',
+    () async {
+      if (zebra == null ||
+          lightwalletd == null ||
+          ffi == null ||
+          provingParameters == null ||
+          account == null ||
+          sourceHeight == null) {
+        fail('live Path B setup did not complete');
+      }
+
+      final node = zebra!;
+      final server = lightwalletd!;
+      final bindings = ffi!;
+      // Wallets send Sapling change to the internal key (ZIP 32).
+      final changeAddress = _internalSaplingAddress();
+
+      final wallet = ZcashWalletSyncState.atBirthday(
+        network: ZcashAddressNetwork.regtest,
+        accountFingerprint: account!.fingerprint,
+        cursor: ZcashLightwalletdSyncCursor.fromTreeState(
+          treeStateFromLightwalletd(
+            await server.client.getTreeStateAtHeight(sourceHeight! - 1),
+          ),
+        ),
+      );
+      final sync = _openWitnessSync(
+        wallet: wallet,
+        zebra: node,
+        lightwalletd: server,
+        ffi: bindings,
+        ufvk: account!.ufvk,
+      );
+      late ZcashScanResult last;
+      Future<void> syncToTip() async {
+        await server.waitForSyncHeight(
+          await node.client.getBlockCount(),
+          readBackendHeight: node.client.getBlockCount,
+        );
+        final ranges = <ZcashSyncAdvanced>[];
+        expect(
+          await sync.syncToTip(onAdvanced: ranges.add),
+          isA<ZcashSyncCaughtUp>(),
+        );
+        last = ranges.last.scan;
+      }
+
+      ZcashScanResult scanOf(List<ZcashScannedNote> notes) => ZcashScanResult(
+        scannedBlocks: 0,
+        discoveredNotes: notes.length,
+        totalValue: notes.fold(0, (sum, note) => sum + note.value),
+        notes: notes,
+        saplingAnchor: last.saplingAnchor,
+        ironwoodAnchor: last.ironwoodAnchor ?? orchardFamilyEmptyTreeRootHex,
+      );
+
+      ProposalOutput routed(int amount, int targetHeight) =>
+          resolveProposalOutput(
+            recipient: ProposalRecipient(
+              address: kIronwoodProofUnifiedAddress,
+              amountZatoshis: amount,
+            ),
+            address: decodeNativeAddress(
+              address: kIronwoodProofUnifiedAddress,
+              network: ZcashNetwork.regtest,
+              bindings: bindings,
+            ),
+            unifiedReceivers: inventoryUnifiedAddressReceivers(
+              address: kIronwoodProofUnifiedAddress,
+              network: ZcashNetwork.regtest,
+              bindings: bindings,
+            ),
+            network: ZcashAddressNetwork.regtest,
+            targetHeight: targetHeight,
+            transactionExpiryHeight: targetHeight + 40,
+            currentUnixTime:
+                DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
+          );
+
+      Future<String> mine(String transactionHex, String txid) async {
+        expect(await node.client.sendRawTransaction(transactionHex), txid);
+        await _mineAcceptedTransaction(node, txid);
+        return reverseTxidByteOrder(txid);
+      }
+
+      // A payment from the external notes, with its change to the internal
+      // key.
+      await syncToTip();
+      final external = SaplingNoteSet.fromScan(
+        notes: wallet.sapling.notes,
+        spends: wallet.sapling.spends,
+      ).spendable.toList();
+      expect(external, isNotEmpty);
+      final paymentTarget = await node.client.getBlockCount() + 1;
+      final payment = prepareNativeSaplingPayment(
+        scan: scanOf(external),
+        output: routed(10000, paymentTarget),
+        saplingChangeAddress: changeAddress,
+        targetHeight: paymentTarget,
+        expiryHeight: paymentTarget + 40,
+        provingParameters: provingParameters!,
+        network: ZcashNetwork.regtest,
+        seedHex: _testSeedHex,
+        regtestNu63ActivationHeight: nu63Activation,
+        allowExperimentalIronwoodBuild: true,
+        bindings: bindings,
+      );
+      expect(payment.plan.changeZatoshis, greaterThan(0));
+      final paymentTx = await mine(
+        payment.transaction.transactionHex,
+        payment.transaction.txid,
+      );
+
+      await syncToTip();
+      final change = wallet.sapling.notes.singleWhere(
+        (note) => note.tx == paymentTx,
+      );
+      expect(change.recipient, changeAddress);
+      expect(change.value, payment.plan.changeZatoshis);
+
+      // The move of the change, quoted and built as the wallet does it.
+      final moveScan = scanOf([change]);
+      final moveTarget = await node.client.getBlockCount() + 1;
+      final fee = quoteNativeIronwoodFee(
+        network: ZcashNetwork.regtest,
+        targetHeight: moveTarget,
+        expiryHeight: moveTarget + 40,
+        regtestNu63ActivationHeight: nu63Activation,
+        anchor: IronwoodAnchorSource.anchor(moveScan.ironwoodAnchor!),
+        inputs: const [],
+        saplingSpends: [
+          IronwoodBuildSpendNote.fromScannedNote(
+            change,
+            anchorHex: moveScan.saplingAnchor!,
+          ),
+        ],
+        ironwoodOutput: const IronwoodBuildOutput.internal(),
+        seedHex: _testSeedHex,
+        spendParamsPath: provingParameters!.spendParamsPath,
+        outputParamsPath: provingParameters!.outputParamsPath,
+        allowExperimentalIronwoodBuild: true,
+        bindings: bindings,
+      ).feeZatoshis;
+      final move = prepareNativeSaplingPayment(
+        scan: moveScan,
+        output: routed(change.value - fee, moveTarget),
+        saplingChangeAddress: changeAddress,
+        targetHeight: moveTarget,
+        expiryHeight: moveTarget + 40,
+        provingParameters: provingParameters!,
+        network: ZcashNetwork.regtest,
+        seedHex: _testSeedHex,
+        regtestNu63ActivationHeight: nu63Activation,
+        allowExperimentalIronwoodBuild: true,
+        bindings: bindings,
+        toInternalAddress: true,
+      );
+      expect(move.plan.notes, [change]);
+      expect(move.plan.changeZatoshis, 0);
+      final moveTx = await mine(
+        move.transaction.transactionHex,
+        move.transaction.txid,
+      );
+
+      await syncToTip();
+      expect(
+        wallet.sapling.spends
+            .singleWhere((spend) => spend.nullifier == change.nullifier)
+            .tx,
+        moveTx,
+      );
+      expect(
+        wallet.ironwood.notes.singleWhere((note) => note.tx == moveTx).value,
+        change.value - fee,
+      );
+    },
+    skip: enabled
+        ? false
+        : 'needs ZEBRA_INTEGRATION, LIGHTWALLETD_INTEGRATION and regular-file '
+              'ZEBRA_BIN, LIGHTWALLETD_BIN, ZCASH_FFI_LIB, '
+              'ZCASH_SAPLING_SPEND_PARAMS, and ZCASH_SAPLING_OUTPUT_PARAMS',
+    timeout: const Timeout(Duration(minutes: 12)),
+  );
+}
+
+/// The change (internal) Sapling address of the account of [_testSeedHex],
+/// from the crate's fixture of a note to it.
+String _internalSaplingAddress() {
+  final fixture =
+      jsonDecode(
+            File(
+              'native/zcash-ffi/tests/fixtures/sapling_notes_of_both_scopes.json',
+            ).readAsStringSync(),
+          )
+          as Map<String, Object?>;
+  expect(fixture['seed'], _testSeedHex);
+  final notes = (fixture['notes']! as List).cast<Map<String, Object?>>();
+  final internal = notes.singleWhere((note) => note['scope'] == 'internal');
+  return internal['recipient']! as String;
 }
 
 ZcashChainSync _openWitnessSync({

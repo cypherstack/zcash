@@ -2,6 +2,7 @@ use super::parse_network_type_label;
 use super::prover_shims::BuildRng;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
+use sapling::keys::FullViewingKey;
 use sapling::prover::mock::{MockOutputProver, MockSpendProver};
 use sapling::value::NoteValue;
 use sapling::{Anchor, CommitmentTree, IncrementalWitness, MerklePath, Node, Note, Rseed};
@@ -208,9 +209,8 @@ fn populate<P: Parameters + Copy>(
     params: P,
     target_height: u32,
     anchor: Anchor,
-    fvk: &sapling::keys::FullViewingKey,
     ovk: sapling::keys::OutgoingViewingKey,
-    prepared: &[(Note, MerklePath)],
+    prepared: &[(FullViewingKey, Note, MerklePath)],
     inputs: &[ParsedInput],
     outputs: &[ParsedOutput],
     remainder_value: u64,
@@ -224,7 +224,7 @@ fn populate<P: Parameters + Copy>(
     };
     let mut builder = Builder::new(params, BlockHeight::from_u32(target_height), build_config);
 
-    for (note, path) in prepared {
+    for (fvk, note, path) in prepared {
         builder
             .add_sapling_spend::<Infallible>(fvk.clone(), note.clone(), path.clone())
             .map_err(map_add_spend_error)?;
@@ -460,11 +460,14 @@ fn build_generic<P: Parameters + Copy>(
     let extsk = usk.sapling().clone();
     let dfvk = extsk.to_diversifiable_full_viewing_key();
     let fvk = dfvk.fvk().clone();
+    let internal_fvk = dfvk.to_internal_fvk();
     let ovk = dfvk.fvk().ovk;
     let to = dfvk.default_address().1;
+    let mut internal_extsk = None;
 
     let use_real_notes = !spend_notes.is_empty() && entry_has_real_fields(&spend_notes[0]);
-    let mut prepared: Vec<(Note, MerklePath)> = Vec::with_capacity(spend_notes.len());
+    let mut prepared: Vec<(FullViewingKey, Note, MerklePath)> =
+        Vec::with_capacity(spend_notes.len());
     let mut total_spent: u64 = 0;
     let anchor: Anchor;
 
@@ -506,12 +509,25 @@ fn build_generic<P: Parameters + Copy>(
                     ))
                 }
             };
-            if fvk.vk.to_payment_address(*pa.diversifier()) != Some(*pa) {
+            // Change goes to the internal key (ZIP 32), so a note may be of either scope.
+            let note_fvk = if fvk.vk.to_payment_address(*pa.diversifier()) == Some(*pa) {
+                fvk.clone()
+            } else if internal_fvk.vk.to_payment_address(*pa.diversifier()) == Some(*pa) {
+                if internal_extsk.is_none() {
+                    internal_extsk = Some(extsk.derive_internal().ok_or_else(|| {
+                        err(
+                            "derivation_error",
+                            "could not derive the internal Sapling spending key",
+                        )
+                    })?);
+                }
+                internal_fvk.clone()
+            } else {
                 return Err(err(
                     "note_not_spendable",
                     "spend note recipient is not spendable by the account viewing key",
                 ));
-            }
+            };
 
             let rseed = Rseed::AfterZip212(read_hex32(entry, "rseed")?);
             let note = pa.create_note(NoteValue::from_raw(value), rseed);
@@ -546,7 +562,7 @@ fn build_generic<P: Parameters + Copy>(
             let path = witness
                 .path()
                 .ok_or_else(|| err("invalid_request", "spend note witness has no Merkle path"))?;
-            prepared.push((note, path));
+            prepared.push((note_fvk, note, path));
             total_spent = total_spent
                 .checked_add(value)
                 .ok_or_else(|| err("invalid_request", "total spent value overflows"))?;
@@ -600,7 +616,7 @@ fn build_generic<P: Parameters + Copy>(
             let path = witness
                 .path()
                 .ok_or_else(|| err("build_failed", "could not compute a Merkle path"))?;
-            prepared.push((note, path));
+            prepared.push((fvk.clone(), note, path));
         }
     }
 
@@ -663,7 +679,6 @@ fn build_generic<P: Parameters + Copy>(
         params,
         target_height,
         anchor,
-        &fvk,
         ovk,
         &prepared,
         inputs,
@@ -730,13 +745,14 @@ fn build_generic<P: Parameters + Copy>(
         params,
         target_height,
         anchor,
-        &fvk,
         ovk,
         &prepared,
         inputs,
         &parsed_outputs,
         remainder_value,
     )?;
+
+    let keys: Vec<_> = std::iter::once(extsk).chain(internal_extsk).collect();
 
     // Pin the quote as a fixed fee so the build matches it.
     let fee_rule = FixedFeeRule::non_standard(zatoshis(fee_zatoshis, "fee_zatoshis")?);
@@ -751,7 +767,7 @@ fn build_generic<P: Parameters + Copy>(
             let result = builder
                 .build(
                     &signing_set,
-                    &[extsk],
+                    &keys,
                     &[],
                     rng,
                     &zp.spend_params,
@@ -765,7 +781,7 @@ fn build_generic<P: Parameters + Copy>(
             let result = builder
                 .build(
                     &signing_set,
-                    &[extsk],
+                    &keys,
                     &[],
                     rng,
                     &MockSpendProver,

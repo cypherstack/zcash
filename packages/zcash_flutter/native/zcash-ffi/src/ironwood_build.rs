@@ -1006,13 +1006,13 @@ fn populate<P: Parameters + Copy>(
     }
 
     if let Some(sapling) = sapling {
-        for (note, path) in sapling.notes {
+        for (fvk, note, path) in sapling.notes {
             builder
-                .add_sapling_spend::<Infallible>(sapling.fvk.clone(), note, path)
+                .add_sapling_spend::<Infallible>(fvk, note, path)
                 .map_err(map_add_spend_error)?;
         }
         sapling_ovk = Some(sapling.ovk);
-        sapling_keys.push(sapling.extsk);
+        sapling_keys = sapling.keys;
     }
 
     for input in &req.inputs {
@@ -1124,11 +1124,12 @@ type PopulatedBuilder<P> = (
 );
 
 struct PreparedSapling {
-    extsk: SaplingSpendKey,
-    fvk: sapling::keys::FullViewingKey,
+    /// The account's spending key, and its internal key when a note is change.
+    keys: Vec<SaplingSpendKey>,
     ovk: sapling::keys::OutgoingViewingKey,
     anchor: SaplingAnchor,
-    notes: Vec<(SaplingNote, MerklePath)>,
+    /// Each note with the full viewing key of the scope it was sent to.
+    notes: Vec<(sapling::keys::FullViewingKey, SaplingNote, MerklePath)>,
 }
 
 fn decode_sapling_spends<P: Parameters + Copy>(
@@ -1152,8 +1153,10 @@ fn decode_sapling_spends<P: Parameters + Copy>(
     })?;
     let extsk = usk.sapling().clone();
     let dfvk = extsk.to_diversifiable_full_viewing_key();
-    let fvk = dfvk.fvk().clone();
+    let external_fvk = dfvk.fvk().clone();
+    let internal_fvk = dfvk.to_internal_fvk();
     let ovk = dfvk.fvk().ovk;
+    let mut internal_extsk = None;
 
     let mut notes = Vec::with_capacity(req.sapling_spends.len());
     let mut anchor_bytes: Option<[u8; 32]> = None;
@@ -1167,12 +1170,25 @@ fn decode_sapling_spends<P: Parameters + Copy>(
                 ))
             }
         };
-        if fvk.vk.to_payment_address(*pa.diversifier()) != Some(*pa) {
+        // Change goes to the internal key (ZIP 32), so a note may be of either scope.
+        let fvk = if external_fvk.vk.to_payment_address(*pa.diversifier()) == Some(*pa) {
+            external_fvk.clone()
+        } else if internal_fvk.vk.to_payment_address(*pa.diversifier()) == Some(*pa) {
+            if internal_extsk.is_none() {
+                internal_extsk = Some(extsk.derive_internal().ok_or_else(|| {
+                    err(
+                        "derivation_error",
+                        "could not derive the internal Sapling spending key",
+                    )
+                })?);
+            }
+            internal_fvk.clone()
+        } else {
             return Err(err(
                 "note_not_spendable",
                 "sapling spend recipient is not spendable by the account viewing key",
             ));
-        }
+        };
         let note = pa.create_note(NoteValue::from_raw(spend.value), spend.rseed);
         let witness: IncrementalWitness = read_incremental_witness(&spend.witness_bytes[..])
             .map_err(|_| err("invalid_request", "sapling spend witness is malformed"))?;
@@ -1198,15 +1214,14 @@ fn decode_sapling_spends<P: Parameters + Copy>(
                 "sapling spend witness has no Merkle path",
             )
         })?;
-        notes.push((note, path));
+        notes.push((fvk, note, path));
     }
 
     let bytes = anchor_bytes.expect("sapling_spends is non-empty");
     let anchor = Option::<SaplingAnchor>::from(SaplingAnchor::from_bytes(bytes))
         .ok_or_else(|| err("invalid_request", "sapling anchor is not a valid tree root"))?;
     Ok(Some(PreparedSapling {
-        extsk,
-        fvk,
+        keys: std::iter::once(extsk).chain(internal_extsk).collect(),
         ovk,
         anchor,
         notes,

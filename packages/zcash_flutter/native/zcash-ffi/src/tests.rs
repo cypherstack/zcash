@@ -3945,6 +3945,222 @@ fn build_ironwood_transaction_migrates_a_sapling_note_with_supplied_params() {
     assert_eq!(decoded["orchard"]["present"], false);
 }
 
+/// Values of the Sapling notes of [sapling_notes_of_both_scopes].
+#[cfg(feature = "ironwood-tx-build")]
+const BOTH_SCOPES_VALUES: [u64; 2] = [100000, 50000];
+
+/// A note to the account's change (internal) address and one to its default
+/// (external) address, in one tree: (recipient, rseed, witness, nullifier)
+/// of each, and the anchor.
+#[cfg(feature = "ironwood-tx-build")]
+fn sapling_notes_of_both_scopes() -> (Vec<(String, String, String, String)>, String) {
+    use sapling::value::NoteValue;
+    use sapling::{CommitmentTree, IncrementalWitness, Node, Rseed};
+    use zcash_keys::address::Address;
+    use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_primitives::merkle_tree::write_incremental_witness;
+    use zip32::{AccountId, Scope};
+
+    let params = staged_regtest::params(None);
+    let usk = UnifiedSpendingKey::from_seed(
+        &params,
+        &hex::decode(TEST_SEED_HEX).unwrap(),
+        AccountId::ZERO,
+    )
+    .expect("derive usk");
+    let dfvk = usk.sapling().to_diversifiable_full_viewing_key();
+    let mut tree = CommitmentTree::empty();
+    let mut witnesses: Vec<IncrementalWitness> = Vec::new();
+    let mut notes = Vec::new();
+    for (position, (value, rseed, scope)) in [
+        (BOTH_SCOPES_VALUES[0], [0x2au8; 32], Scope::Internal),
+        (BOTH_SCOPES_VALUES[1], [0x3bu8; 32], Scope::External),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let to = match scope {
+            Scope::External => dfvk.default_address().1,
+            Scope::Internal => dfvk.change_address().1,
+        };
+        let note = to.create_note(NoteValue::from_raw(value), Rseed::AfterZip212(rseed));
+        let node = Node::from_cmu(&note.cmu());
+        tree.append(node).expect("append leaf");
+        for witness in witnesses.iter_mut() {
+            witness.append(node).expect("advance witness");
+        }
+        witnesses.push(IncrementalWitness::from_tree(tree.clone()).expect("witness leaf"));
+        let nullifier = note.nf(&dfvk.to_nk(scope), position as u64);
+        notes.push((
+            Address::Sapling(Box::new(to)).encode(&params),
+            hex::encode(rseed),
+            hex::encode(nullifier.0),
+        ));
+    }
+    let notes = notes
+        .into_iter()
+        .zip(witnesses)
+        .map(|((recipient, rseed, nullifier), witness)| {
+            let mut witness_bytes = Vec::new();
+            write_incremental_witness(&witness, &mut witness_bytes).expect("serialize witness");
+            (recipient, rseed, hex::encode(witness_bytes), nullifier)
+        })
+        .collect();
+    (notes, hex::encode(tree.root().to_bytes()))
+}
+
+#[cfg(feature = "ironwood-tx-build")]
+fn sapling_spends_of_both_scopes(picked: &[usize]) -> String {
+    let (notes, anchor) = sapling_notes_of_both_scopes();
+    picked
+        .iter()
+        .map(|&i| {
+            let (recipient, rseed, witness, _) = &notes[i];
+            format!(
+                r#"{{"value_zatoshis":{value},"recipient":"{recipient}","rseed":"{rseed}",
+                     "witness":"{witness}","anchor":"{anchor}"}}"#,
+                value = BOTH_SCOPES_VALUES[i],
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// zcash_flutter's tests spend the notes of [sapling_notes_of_both_scopes]
+/// from this file.
+#[test]
+#[cfg(feature = "ironwood-tx-build")]
+fn the_sapling_notes_of_both_scopes_fixture_is_what_the_seed_derives() {
+    let (notes, anchor) = sapling_notes_of_both_scopes();
+    let (ironwood_tree, ironwood_anchor) = ironwood_build::test_tree_fixture(1);
+    let mut fixture: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/sapling_notes_of_both_scopes.json"
+    ))
+    .unwrap();
+    assert!(fixture.as_object_mut().unwrap().remove("note").is_some());
+    let derived = serde_json::json!({
+        "seed": TEST_SEED_HEX,
+        "network": "regtest",
+        "sapling_anchor": anchor,
+        "ironwood_tree": ironwood_tree,
+        "ironwood_anchor": ironwood_anchor,
+        "notes": notes
+            .iter()
+            .zip(BOTH_SCOPES_VALUES)
+            .zip(["internal", "external"])
+            .enumerate()
+            .map(|(position, (((recipient, rseed, witness, nullifier), value), scope))| {
+                serde_json::json!({
+                    "scope": scope,
+                    "value_zatoshis": value,
+                    "commitment_position": position,
+                    "recipient": recipient,
+                    "rseed": rseed,
+                    "witness": witness,
+                    "nullifier": nullifier,
+                })
+            })
+            .collect::<Vec<_>>(),
+    });
+    assert_eq!(
+        fixture,
+        derived,
+        "{}",
+        serde_json::to_string_pretty(&derived).unwrap()
+    );
+}
+
+/// Sapling change goes to the account's internal key (ZIP 32): a note to it
+/// is quoted like one to the external key, alone or beside one.
+#[test]
+#[cfg(feature = "ironwood-tx-build")]
+fn build_ironwood_transaction_quotes_sapling_notes_of_either_scope() {
+    let to = regtest_unified_address();
+    let (tree_hex, _) = ironwood_build::test_tree_fixture(1);
+    for picked in [vec![0], vec![1], vec![0, 1]] {
+        let request = format!(
+            r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
+                 "ironwood_tree":"{tree_hex}","seed":"{TEST_SEED_HEX}","account":0,
+                 "spend_params_path":"/nonexistent/spend",
+                 "output_params_path":"/nonexistent/output","quote_only":true,
+                 "sapling_spends":[{spends}],
+                 "ironwood_output":{{"address":"{to}"}}}}"#,
+            spends = sapling_spends_of_both_scopes(&picked),
+        );
+        let v = build_ironwood_value(&request);
+        assert_eq!(v["status"], "ok", "notes {picked:?}: {v}");
+        assert_eq!(v["sapling_spends"], picked.len());
+        let total: u64 = picked.iter().map(|&i| BOTH_SCOPES_VALUES[i]).sum();
+        assert_eq!(v["total_input_zatoshis"], total);
+    }
+}
+
+/// A build spending a note of each scope proves and signs both, each with the
+/// nullifier of its own scope.
+#[test]
+#[cfg(feature = "ironwood-tx-build")]
+fn build_ironwood_transaction_spends_sapling_notes_of_both_scopes_with_supplied_params() {
+    use zcash_primitives::transaction::Transaction;
+    use zcash_protocol::consensus::BranchId;
+
+    let (spend_path, output_path) = match (
+        std::env::var("ZCASH_SAPLING_SPEND_PARAMS"),
+        std::env::var("ZCASH_SAPLING_OUTPUT_PARAMS"),
+    ) {
+        (Ok(s), Ok(o)) if !s.is_empty() && !o.is_empty() => (s, o),
+        _ => {
+            eprintln!(
+                "skipping the Sapling build of both scopes: set \
+                 ZCASH_SAPLING_SPEND_PARAMS and ZCASH_SAPLING_OUTPUT_PARAMS"
+            );
+            return;
+        }
+    };
+    let to = regtest_unified_address();
+    let (tree_hex, _) = ironwood_build::test_tree_fixture(2);
+    let request = format!(
+        r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
+             "ironwood_tree":"{tree_hex}","seed":"{TEST_SEED_HEX}","account":0,
+             "spend_params_path":{spend_path:?},"output_params_path":{output_path:?},
+             "sapling_spends":[{spends}],
+             "ironwood_output":{{"address":"{to}"}}}}"#,
+        spends = sapling_spends_of_both_scopes(&[0, 1]),
+    );
+    let v = build_ironwood_value(&request);
+    assert_eq!(v["status"], "ok", "{v}");
+    assert_eq!(v["proof_validity"], "real");
+    assert_eq!(v["sapling"]["spends"], 2);
+    assert_eq!(v["sapling_input_zatoshis"], 150000);
+
+    let raw = hex::decode(v["transaction"].as_str().expect("transaction hex")).unwrap();
+    let tx = Transaction::read(&raw[..], BranchId::Nu6_3).expect("read transaction");
+    let bundle = tx.sapling_bundle().expect("sapling bundle").clone();
+    let mut spent: Vec<String> = bundle
+        .shielded_spends()
+        .iter()
+        .map(|spend| hex::encode(spend.nullifier().0))
+        .collect();
+    spent.sort();
+    let (notes, _) = sapling_notes_of_both_scopes();
+    let mut expected: Vec<String> = notes.into_iter().map(|note| note.3).collect();
+    expected.sort();
+    assert_eq!(spent, expected);
+
+    // No transparent input, so the signature hash is the txid.
+    let params = zcash_proofs::load_parameters(
+        std::path::Path::new(&spend_path),
+        std::path::Path::new(&output_path),
+        None,
+    );
+    let mut validator = sapling::BatchValidator::new();
+    assert!(validator.check_bundle(bundle, *tx.txid().as_ref()));
+    assert!(validator.validate(
+        &params.spend_params.verifying_key(),
+        &params.output_params.verifying_key(),
+        rand_core::UnwrapErr(rand::rngs::SysRng),
+    ));
+}
+
 #[cfg(feature = "ironwood-tx-build")]
 fn orchard_spend_fragment(value: u64, nonce: u8) -> String {
     let (recipient, rseed, rho, witness, anchor) = ironwood_build::test_orchard_note_fixture(
@@ -5449,6 +5665,46 @@ fn build_sapling_transaction_builds_with_caller_supplied_real_note() {
         !v.to_string().contains(TEST_SEED_HEX),
         "real-note build must not echo the seed"
     );
+}
+
+/// Change sent to the account's internal Sapling key is spent with the
+/// nullifier of that scope, beside a note to the external key.
+#[test]
+#[cfg(all(feature = "sapling-spend-build", feature = "ironwood-tx-build"))]
+fn build_sapling_transaction_spends_notes_of_both_scopes() {
+    use zcash_primitives::transaction::Transaction;
+    use zcash_protocol::consensus::BranchId;
+
+    let to = regtest_sapling_address();
+    let request = format!(
+        r#"{{"sapling_build_version":1,"network":"regtest","target_height":10,
+                 "fee_zatoshis":10000,"seed":"{TEST_SEED_HEX}","account":0,
+                 "spend_notes":[{spends}],
+                 "outputs":[{{"address":"{to}","value_zatoshis":140000}}]}}"#,
+        spends = sapling_spends_of_both_scopes(&[0, 1]),
+    );
+    let quoted = build_sapling_value(&request.replacen('{', r#"{"quote_only":true,"#, 1));
+    assert_eq!(quoted["status"], "ok", "{quoted}");
+    assert_eq!(quoted["sapling_spends"], 2);
+    let v = build_sapling_value(&request);
+    assert_eq!(v["status"], "ok", "{v}");
+    assert_eq!(v["sapling"]["spends"], 2);
+    assert_eq!(v["total_spent_zatoshis"], 150000);
+
+    let raw = hex::decode(v["transaction"].as_str().expect("transaction hex")).unwrap();
+    let tx = Transaction::read(&raw[..], BranchId::Nu5).expect("read transaction");
+    let mut spent: Vec<String> = tx
+        .sapling_bundle()
+        .expect("sapling bundle")
+        .shielded_spends()
+        .iter()
+        .map(|spend| hex::encode(spend.nullifier().0))
+        .collect();
+    spent.sort();
+    let (notes, _) = sapling_notes_of_both_scopes();
+    let mut expected: Vec<String> = notes.into_iter().map(|note| note.3).collect();
+    expected.sort();
+    assert_eq!(spent, expected);
 }
 
 #[test]

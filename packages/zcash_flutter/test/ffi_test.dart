@@ -1266,6 +1266,151 @@ void main() {
     },
   );
 
+  group(
+    'FFI Sapling notes of either scope',
+    skip: _libAvailable ? false : 'ZCASH_FFI_LIB not set',
+    () {
+      // Two notes of _seed's regtest account in one tree: the first to its
+      // change (internal) address, where Sapling change goes, the second to
+      // its default address.
+      final fixture =
+          jsonDecode(
+                File(
+                  'native/zcash-ffi/tests/fixtures/sapling_notes_of_both_scopes.json',
+                ).readAsStringSync(),
+              )
+              as Map<String, Object?>;
+      final saplingAnchor = fixture['sapling_anchor']! as String;
+      final ironwoodAnchor = fixture['ironwood_anchor']! as String;
+      final notes = [
+        for (final (index, note)
+            in (fixture['notes']! as List).cast<Map<String, Object?>>().indexed)
+          ZcashScannedNote(
+            height: 9,
+            tx: 'dd' * 32,
+            output: index,
+            value: note['value_zatoshis']! as int,
+            pool: 'sapling',
+            nullifier: note['nullifier']! as String,
+            commitmentPosition: note['commitment_position']! as int,
+            recipient: note['recipient']! as String,
+            rseed: note['rseed']! as String,
+            witness: note['witness']! as String,
+          ),
+      ];
+      final spendParams =
+          Platform.environment['ZCASH_SAPLING_SPEND_PARAMS'] ?? '';
+      final outputParams =
+          Platform.environment['ZCASH_SAPLING_OUTPUT_PARAMS'] ?? '';
+
+      Future<String> accountAddress() async => (await deriveAddress(
+        seedHex: _seed,
+        network: ZcashNetwork.regtest,
+      )).ua;
+
+      test('a note to the internal key is quoted as one to the external '
+          'key', () async {
+        final address = await accountAddress();
+        for (final spent in [
+          [notes[0]],
+          [notes[1]],
+          notes,
+        ]) {
+          final quote = quoteNativeIronwoodFee(
+            network: ZcashNetwork.regtest,
+            targetHeight: 10,
+            anchor: IronwoodAnchorSource.anchor(ironwoodAnchor),
+            inputs: const [],
+            saplingSpends: [
+              for (final note in spent)
+                IronwoodBuildSpendNote.fromScannedNote(
+                  note,
+                  anchorHex: saplingAnchor,
+                ),
+            ],
+            ironwoodOutput: IronwoodBuildOutput(address: address),
+            seedHex: _seed,
+            spendParamsPath: '/nonexistent/sapling-spend.params',
+            outputParamsPath: '/nonexistent/sapling-output.params',
+            allowExperimentalIronwoodBuild: true,
+          );
+          expect(quote.saplingSpends, spent.length);
+          expect(
+            quote.totalInputZatoshis,
+            spent.fold(0, (sum, note) => sum + note.value),
+          );
+        }
+      });
+
+      test(
+        'a move into Ironwood spends a note of each scope',
+        skip: spendParams.isEmpty || outputParams.isEmpty
+            ? 'set ZCASH_SAPLING_SPEND_PARAMS and ZCASH_SAPLING_OUTPUT_PARAMS'
+            : false,
+        () async {
+          final cache = await Directory.systemTemp.createTemp(
+            'zcash-sapling-scopes-',
+          );
+          addTearDown(() => cache.delete(recursive: true));
+          final provingParameters =
+              await SaplingProvingParameterCache(cacheRoot: cache).resolve(
+                source: FileSaplingParameterSource(
+                  manifest: officialSaplingParameterManifestV1,
+                  spendFile: File(spendParams),
+                  outputFile: File(outputParams),
+                ),
+              );
+          final address = await accountAddress();
+          final output = resolveProposalOutput(
+            recipient: ProposalRecipient(
+              address: address,
+              amountZatoshis: 120000,
+            ),
+            address: decodeNativeAddress(
+              address: address,
+              network: ZcashNetwork.regtest,
+            ),
+            unifiedReceivers: inventoryUnifiedAddressReceivers(
+              address: address,
+              network: ZcashNetwork.regtest,
+            ),
+            network: ZcashAddressNetwork.regtest,
+            targetHeight: 10,
+            transactionExpiryHeight: 50,
+            currentUnixTime: 0,
+          );
+
+          final prepared = prepareNativeSaplingPayment(
+            network: ZcashNetwork.regtest,
+            scan: ZcashScanResult(
+              scannedBlocks: 1,
+              discoveredNotes: notes.length,
+              totalValue: notes.fold(0, (sum, note) => sum + note.value),
+              notes: notes,
+              saplingAnchor: saplingAnchor,
+              ironwoodAnchor: ironwoodAnchor,
+            ),
+            output: output,
+            saplingChangeAddress: notes[0].recipient!,
+            targetHeight: 10,
+            expiryHeight: 50,
+            provingParameters: provingParameters,
+            seedHex: _seed,
+            allowExperimentalIronwoodBuild: true,
+            toInternalAddress: true,
+          );
+
+          expect(prepared.plan.spentNullifiers, {
+            for (final note in notes) note.nullifier,
+          });
+          expect(prepared.transaction.saplingSpends, 2);
+          expect(prepared.transaction.proofValidity, 'real');
+          expect(prepared.plan.amountZatoshis, 120000);
+        },
+      );
+    },
+  );
+
   group('Compact-block conversion request shape (no FFI)', () {
     Map<String, Object?> decode(String json) =>
         (jsonDecode(json) as Map).cast<String, Object?>();
