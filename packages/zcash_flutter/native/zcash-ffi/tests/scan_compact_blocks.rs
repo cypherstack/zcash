@@ -2661,6 +2661,8 @@ fn regtest_style_sapling_block(
         ironwood_actions: vec![],
         vin: vec![],
         vout: vec![],
+        pq_vin: vec![],
+        pq_vout: vec![],
     };
     CompactBlock {
         height: u64::from(height),

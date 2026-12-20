@@ -15,7 +15,7 @@ use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{Zatoshis, MAX_MONEY};
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::builder::TransparentSigningSet;
+use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
 use zcash_transparent::bundle::{OutPoint, TxOut};
 
 const ORCHARD_BUILD_VERSION: u64 = 1;
@@ -550,7 +550,16 @@ where
     };
 
     let result = builder
-        .build(&signing_set, &[], &[], rng, &NoProver, &NoProver, fee_rule)
+        .build(
+            &signing_set,
+            &NoPqKeys,
+            &[],
+            &[],
+            rng,
+            &NoProver,
+            &NoProver,
+            fee_rule,
+        )
         .map_err(map_build_error)?;
     let tx = result.transaction();
 
@@ -563,8 +572,8 @@ where
     })?;
 
     let orchard_actions = tx.orchard_bundle().map_or(0, |b| b.actions().len());
-    let transparent_vin = tx.transparent_bundle().map_or(0, |b| b.vin.len());
-    let transparent_vout = tx.transparent_bundle().map_or(0, |b| b.vout.len());
+    let transparent_vin = tx.transparent_bundle().map_or(0, |b| b.vin().len());
+    let transparent_vout = tx.transparent_bundle().map_or(0, |b| b.vout().len());
 
     Ok(json!({
         "network": super::network_type_label(req.network),

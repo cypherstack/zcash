@@ -23,7 +23,7 @@ use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{Zatoshis, MAX_MONEY};
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::builder::TransparentSigningSet;
+use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
 use zcash_transparent::bundle::{OutPoint, TxOut};
 use zip32::AccountId;
 
@@ -1118,7 +1118,12 @@ fn derive_sapling_output_ovk<P: Parameters + Copy>(
             "could not derive the Sapling outgoing viewing key from the seed",
         )
     })?;
-    Ok(usk.sapling().to_diversifiable_full_viewing_key().fvk().ovk)
+    Ok(usk
+        .sapling()
+        .expect("from_seed derives the Sapling key")
+        .to_diversifiable_full_viewing_key()
+        .fvk()
+        .ovk)
 }
 
 fn has_sapling_output<P: Parameters>(params: &P, req: &ParsedRequest) -> Result<bool, BuildError> {
@@ -1171,7 +1176,10 @@ fn decode_sapling_spends<P: Parameters + Copy>(
             "could not derive a spending key from the seed",
         )
     })?;
-    let extsk = usk.sapling().clone();
+    let extsk = usk
+        .sapling()
+        .expect("from_seed derives the Sapling key")
+        .clone();
     let dfvk = extsk.to_diversifiable_full_viewing_key();
     let external_fvk = dfvk.fvk().clone();
     let internal_fvk = dfvk.to_internal_fvk();
@@ -1295,7 +1303,7 @@ pub(crate) fn decode_orchard_notes<P: Parameters + Copy>(
             "could not derive a spending key from the seed",
         )
     })?;
-    let sk = usk.orchard();
+    let sk = usk.orchard().expect("from_seed derives the Orchard key");
     let ask = SpendAuthorizingKey::from(sk);
     let fvk = FullViewingKey::from(sk);
 
@@ -1448,7 +1456,7 @@ fn decode_ironwood_spends<P: Parameters + Copy>(
         )
     })?;
     // ZIP 229 adds no key type: the Orchard spending key spends both pools.
-    let sk = usk.orchard();
+    let sk = usk.orchard().expect("from_seed derives the Orchard key");
     let ask = SpendAuthorizingKey::from(sk);
     let fvk = FullViewingKey::from(sk);
 
@@ -1778,6 +1786,7 @@ where
             let zp = load_sapling_params(p)?;
             builder.build(
                 &signing_set,
+                &NoPqKeys,
                 &sapling_keys,
                 &orchard_keys,
                 rng,
@@ -1788,6 +1797,7 @@ where
         }
         _ => builder.build(
             &signing_set,
+            &NoPqKeys,
             &sapling_keys,
             &orchard_keys,
             rng,
@@ -1813,8 +1823,8 @@ where
     let sapling_outputs = tx
         .sapling_bundle()
         .map_or(0, |b| b.shielded_outputs().len());
-    let transparent_vin = tx.transparent_bundle().map_or(0, |b| b.vin.len());
-    let transparent_vout = tx.transparent_bundle().map_or(0, |b| b.vout.len());
+    let transparent_vin = tx.transparent_bundle().map_or(0, |b| b.vin().len());
+    let transparent_vout = tx.transparent_bundle().map_or(0, |b| b.vout().len());
 
     Ok(json!({
         "network": super::network_type_label(req.network),
@@ -1906,7 +1916,8 @@ fn external_ironwood_ovk<P: Parameters + Copy>(
         )
     })?;
     Ok(Some(
-        FullViewingKey::from(usk.orchard()).to_ovk(Scope::External),
+        FullViewingKey::from(usk.orchard().expect("from_seed derives the Orchard key"))
+            .to_ovk(Scope::External),
     ))
 }
 
@@ -1932,7 +1943,7 @@ fn internal_ironwood_destination<P: Parameters + Copy>(
             "could not derive a spending key from the seed",
         )
     })?;
-    let fvk = FullViewingKey::from(usk.orchard());
+    let fvk = FullViewingKey::from(usk.orchard().expect("from_seed derives the Orchard key"));
     Ok((
         fvk.address_at(0u32, Scope::Internal),
         Some(fvk.to_ovk(Scope::Internal)),
@@ -2068,7 +2079,7 @@ pub(crate) fn test_regtest_orchard_fvk(seed: &[u8]) -> orchard::keys::FullViewin
     let params = regtest_params(None);
     let usk =
         UnifiedSpendingKey::from_seed(&params, seed, zip32::AccountId::ZERO).expect("derive usk");
-    orchard::keys::FullViewingKey::from(usk.orchard())
+    orchard::keys::FullViewingKey::from(usk.orchard().expect("from_seed derives the Orchard key"))
 }
 
 #[cfg(test)]
@@ -2115,7 +2126,10 @@ fn test_sapling_note_fixture_with(
     use zcash_primitives::merkle_tree::write_incremental_witness;
     let params = regtest_params(None);
     let usk = UnifiedSpendingKey::from_seed(&params, seed, AccountId::ZERO).expect("derive usk");
-    let dfvk = usk.sapling().to_diversifiable_full_viewing_key();
+    let dfvk = usk
+        .sapling()
+        .expect("from_seed derives the Sapling key")
+        .to_diversifiable_full_viewing_key();
     let to = dfvk.default_address().1;
     let note = to.create_note(NoteValue::from_raw(value), rseed);
     let mut tree = CommitmentTree::empty();
@@ -2149,7 +2163,7 @@ pub(crate) fn test_orchard_note_fixture(
 
     let params = regtest_params(None);
     let usk = UnifiedSpendingKey::from_seed(&params, seed, AccountId::ZERO).expect("derive usk");
-    let fvk = FullViewingKey::from(usk.orchard());
+    let fvk = FullViewingKey::from(usk.orchard().expect("from_seed derives the Orchard key"));
     let scope = if account_scope_internal {
         Scope::Internal
     } else {

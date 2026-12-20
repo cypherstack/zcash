@@ -55,11 +55,13 @@ class Zip318BlockSpacing {
 /// on the wrong grid or expiry is distinguishable from its peers.
 class Zip318Parameters {
   static const mainnet = Zip318Parameters(
+    network: ZcashConsensusNetwork.mainnet,
     nu63ActivationHeight: 3428143,
     nu7ActivationHeight: 3543405,
   );
 
   static const testnet = Zip318Parameters(
+    network: ZcashConsensusNetwork.testnet,
     nu63ActivationHeight: 4134000,
     nu7ActivationHeight: 4465026,
   );
@@ -83,6 +85,7 @@ class Zip318Parameters {
   };
 
   const Zip318Parameters({
+    this.network = ZcashConsensusNetwork.regtest,
     this.nu63ActivationHeight,
     this.nu7ActivationHeight,
     this.maxResidualValueZatoshis = _zec ~/ 100,
@@ -98,6 +101,9 @@ class Zip318Parameters {
     this.prepMiningMarginBlocks = 10,
     this.isProvisional = true,
   });
+
+  /// Public presets also identify the chain whose signing branches apply.
+  final ZcashConsensusNetwork network;
 
   /// NU6.3 activates the Ironwood pool; every anchor lies strictly above it.
   /// Null when unknown, as on regtest without a configured height.

@@ -1,28 +1,20 @@
-use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade};
 use zcash_protocol::local_consensus::LocalNetwork;
 
 pub(crate) fn params(nu6_3: Option<u32>) -> LocalNetwork {
-    LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(1)),
-        blossom: Some(BlockHeight::from_u32(1)),
-        heartwood: Some(BlockHeight::from_u32(1)),
-        canopy: Some(BlockHeight::from_u32(1)),
-        nu5: Some(BlockHeight::from_u32(1)),
-        nu6: Some(BlockHeight::from_u32(1)),
-        nu6_1: Some(BlockHeight::from_u32(1)),
-        nu6_2: Some(BlockHeight::from_u32(1)),
-        nu6_3: nu6_3.map(BlockHeight::from_u32),
-        nu7: None,
+    let base = LocalNetwork::new(&[(NetworkUpgrade::Nu6_2, BlockHeight::from_u32(1))])
+        .expect("one activation");
+    match nu6_3 {
+        Some(height) => base
+            .activating_through(NetworkUpgrade::Nu6_3, BlockHeight::from_u32(height))
+            .expect("NU6.3 height is positive"),
+        None => base,
     }
 }
 
 #[cfg(all(test, any(feature = "orchard-tx-build", feature = "ironwood-tx-build")))]
-pub(crate) fn nu7_params(nu6_3: Option<u32>) -> LocalNetwork {
-    LocalNetwork {
-        nu7: Some(BlockHeight::from_u32(1)),
-        ..params(nu6_3)
-    }
+pub(crate) fn nu7_params() -> LocalNetwork {
+    LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))]).expect("one activation")
 }
 
 #[cfg(any(

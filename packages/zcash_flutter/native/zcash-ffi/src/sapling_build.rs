@@ -22,7 +22,7 @@ use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{Zatoshis, MAX_MONEY};
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::builder::TransparentSigningSet;
+use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
 use zcash_transparent::bundle::{OutPoint, TxOut};
 use zip32::AccountId;
 
@@ -485,7 +485,10 @@ fn build_generic<P: Parameters + Copy>(
             "could not derive a spending key from the seed",
         )
     })?;
-    let extsk = usk.sapling().clone();
+    let extsk = usk
+        .sapling()
+        .expect("from_seed derives the Sapling key")
+        .clone();
     let dfvk = extsk.to_diversifiable_full_viewing_key();
     let fvk = dfvk.fvk().clone();
     let internal_fvk = dfvk.to_internal_fvk();
@@ -795,6 +798,7 @@ fn build_generic<P: Parameters + Copy>(
             let result = builder
                 .build(
                     &signing_set,
+                    &NoPqKeys,
                     &keys,
                     &[],
                     rng,
@@ -812,6 +816,7 @@ fn build_generic<P: Parameters + Copy>(
             let result = builder
                 .build(
                     &signing_set,
+                    &NoPqKeys,
                     &keys,
                     &[],
                     rng,
@@ -849,8 +854,8 @@ fn build_generic<P: Parameters + Copy>(
         .sapling_bundle()
         .map(|b| b.shielded_outputs().len())
         .unwrap_or(0);
-    let transparent_vin = tx.transparent_bundle().map(|b| b.vin.len()).unwrap_or(0);
-    let transparent_vout = tx.transparent_bundle().map(|b| b.vout.len()).unwrap_or(0);
+    let transparent_vin = tx.transparent_bundle().map(|b| b.vin().len()).unwrap_or(0);
+    let transparent_vout = tx.transparent_bundle().map(|b| b.vout().len()).unwrap_or(0);
 
     Ok(json!({
         "network": super::network_type_label(network),
@@ -933,7 +938,10 @@ pub(crate) fn real_note_fixture(
     let params = regtest_params(None);
     let account = AccountId::try_from(account_index).expect("account index");
     let usk = UnifiedSpendingKey::from_seed(&params, seed, account).expect("derive usk");
-    let dfvk = usk.sapling().to_diversifiable_full_viewing_key();
+    let dfvk = usk
+        .sapling()
+        .expect("from_seed derives the Sapling key")
+        .to_diversifiable_full_viewing_key();
     let to = dfvk.default_address().1;
     let note = to.create_note(NoteValue::from_raw(value), Rseed::AfterZip212(rseed));
     let mut tree = CommitmentTree::empty();

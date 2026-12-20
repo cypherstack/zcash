@@ -1033,7 +1033,10 @@ fn sapling_extfvk(hrp: &str) -> String {
     use zcash_keys::encoding::encode_extended_full_viewing_key;
     let seed = hex::decode(TEST_SEED_HEX).unwrap();
     let usk = UnifiedSpendingKey::from_seed(&MainNetwork, &seed, AccountId::ZERO).unwrap();
-    let extfvk = usk.sapling().to_extended_full_viewing_key();
+    let extfvk = usk
+        .sapling()
+        .expect("from_seed derives the Sapling key")
+        .to_extended_full_viewing_key();
     encode_extended_full_viewing_key(hrp, &extfvk)
 }
 
@@ -1519,7 +1522,7 @@ fn build_v5_tx_hex(vin: usize, vout: usize) -> (String, String) {
                 )
             })
             .collect();
-        let vouts: Vec<TxOut> = (0..vout)
+        let vouts: Vec<TxOut<Zatoshis>> = (0..vout)
             .map(|_| {
                 TxOut::new(
                     Zatoshis::const_from_u64(1000),
@@ -1527,11 +1530,11 @@ fn build_v5_tx_hex(vin: usize, vout: usize) -> (String, String) {
                 )
             })
             .collect();
-        Some(TransparentBundle {
-            vin: vins,
-            vout: vouts,
-            authorization: TransparentAuthorized,
-        })
+        Some(TransparentBundle::from_legacy_parts(
+            vins,
+            vouts,
+            TransparentAuthorized,
+        ))
     };
     let data = TransactionData::<TxAuthorized>::from_parts(
         TxVersion::V5,
@@ -1543,7 +1546,10 @@ fn build_v5_tx_hex(vin: usize, vout: usize) -> (String, String) {
         None,
         None,
     );
-    let tx = data.freeze().expect("freeze v5 tx");
+    let tx = data
+        .expect("assemble test transaction")
+        .freeze()
+        .expect("freeze v5 tx");
     let mut bytes = Vec::new();
     tx.write(&mut bytes).expect("write v5 tx");
     (hex::encode(&bytes), tx.txid().to_string())
@@ -1563,10 +1569,76 @@ fn build_v4_empty_tx_hex() -> (String, String) {
         None,
         None,
     );
-    let tx = data.freeze().expect("freeze v4 tx");
+    let tx = data
+        .expect("assemble test transaction")
+        .freeze()
+        .expect("freeze v4 tx");
     let mut bytes = Vec::new();
     tx.write(&mut bytes).expect("write v4 tx");
     (hex::encode(&bytes), tx.txid().to_string())
+}
+
+#[test]
+#[cfg(feature = "transparent-tx-build")]
+fn decode_transaction_v7_preserves_coinbase_maturity_and_legacy_outpoints() {
+    use prover_shims::{NoProver, ZeroRng};
+    use zcash_primitives::transaction::{
+        builder::{BuildConfig, Builder, V7CoinbaseConfig},
+        fees::zip317::FeeRule,
+        zip248::CoinbaseBundle,
+    };
+    use zcash_protocol::{local_consensus::LocalNetwork, value::Zatoshis};
+    use zcash_transparent::{
+        builder::{NoPqKeys, TransparentSigningSet},
+        bundle::pq,
+    };
+
+    let height = BlockHeight::from_u32(100);
+    let params = LocalNetwork::new(&[(NetworkUpgrade::Nu8, height)]).unwrap();
+    let amount = Zatoshis::const_from_u64;
+    let subsidy = CoinbaseBundle::from_parts(height, amount(30000), vec![], vec![], None).unwrap();
+    let config = BuildConfig::V7Coinbase(V7CoinbaseConfig::new(subsidy, Zatoshis::ZERO));
+    let mut builder = Builder::new(params, height, config);
+    builder
+        .add_transparent_output(&TransparentAddress::PublicKeyHash([7; 20]), amount(20000))
+        .unwrap();
+    builder.add_transparent_pq_output(pq::Output::new(
+        amount(10000),
+        pq::Scheme::BONSAI,
+        pq::Commitment::from_bytes([9; pq::COMMITMENT_BYTES]),
+    ));
+    let built = builder
+        .build(
+            &TransparentSigningSet::new(),
+            &NoPqKeys,
+            &[],
+            &[],
+            ZeroRng,
+            &NoProver,
+            &NoProver,
+            &FeeRule::standard(),
+        )
+        .unwrap();
+    let mut bytes = Vec::new();
+    built.transaction().write(&mut bytes).unwrap();
+    let hex = cptr(&hex::encode(bytes));
+    let decoded = result_value(zcash_ffi_decode_transaction(
+        hex.as_ptr(),
+        cptr("regtest").as_ptr(),
+    ));
+    assert_eq!(decoded["status"], "ok");
+    assert_eq!(decoded["version"], "v7");
+    assert_eq!(decoded["consensus_branch_id"], "nu8");
+    let transparent = &decoded["transparent"];
+    assert_eq!(transparent["vin"], 0);
+    assert_eq!(transparent["is_coinbase"], true);
+    assert_eq!(transparent["has_pq"], true);
+    assert_eq!(transparent["vout"], 1);
+    assert_eq!(transparent["outputs"][0]["output_index"], 0);
+    assert_eq!(transparent["outputs"][0]["value_zatoshis"], 20000);
+    let ids = result_value(zcash_ffi_transaction_txid(hex.as_ptr()));
+    assert_eq!(ids["txid"], decoded["txid"]);
+    assert_eq!(ids["auth_digest"].as_str().unwrap().len(), 64);
 }
 
 #[test]
@@ -2460,11 +2532,7 @@ fn orchard_nu7_build_is_refused_and_pre_nu7_expiry_is_the_blossom_delta() {
         10 + BLOSSOM_DEFAULT_TX_EXPIRY_DELTA
     );
 
-    let (category, _) = build(staged_regtest::nu7_params(Some(1))).expect_err("pool is closed");
-    assert_eq!(category, "orchard_pool_closed");
-
-    // Without NU6.3 the guard is skipped, but the NU7 branch's Orchard V3 bundle still refuses.
-    let (category, _) = build(staged_regtest::nu7_params(None)).expect_err("pool is closed");
+    let (category, _) = build(staged_regtest::nu7_params()).expect_err("pool is closed");
     assert_eq!(category, "orchard_pool_closed");
 }
 
@@ -3532,7 +3600,7 @@ fn ironwood_nu7_build_is_v6_under_the_nu7_branch_with_its_expiry_delta() {
         10 + BLOSSOM_DEFAULT_TX_EXPIRY_DELTA
     );
 
-    let built = build(staged_regtest::nu7_params(Some(1)), &request);
+    let built = build(staged_regtest::nu7_params(), &request);
     assert_eq!(built["version"], "v6", "expected a v6 build: {built}");
     assert_eq!(built["consensus_branch_id"], "nu7");
     assert_eq!(built["expiry_height"], 10 + NU7_DEFAULT_TX_EXPIRY_DELTA);
@@ -3556,17 +3624,21 @@ fn ironwood_nu7_build_is_v6_under_the_nu7_branch_with_its_expiry_delta() {
     assert_eq!(auth.len(), 64, "auth_digest must be 32 bytes hex");
 
     // The ZIP 318 migration is the one Orchard bundle left after NU6.3; it must still build at NU7.
+    // A note funded before the fee reduction keeps the approved crossing.
     let migration: Value = serde_json::from_str(&format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}","expiry_height":{expiry},{orchard},
-                 "ironwood_output":{{"address":"{to}"}}}}"#,
+                 "orchard_change_zatoshis":12000,
+                 "ironwood_output":{{"to_internal":true,"value_zatoshis":1000000}}}}"#,
         tree = ironwood_build::test_tree_fixture(2).0,
         expiry = TEST_CANONICAL_EXPIRY,
-        orchard = orchard_spend_fragment(1_000_000, 0x11),
-        to = to,
+        orchard = orchard_spend_fragment(1_015_000, 0x11),
     ))
     .expect("request json");
-    let migrated = build(staged_regtest::nu7_params(Some(1)), &migration);
+    let migrated = build(staged_regtest::nu7_params(), &migration);
+    assert_eq!(migrated["fee_zatoshis"], 3_000);
+    assert_eq!(migrated["orchard_change_zatoshis"], 12_000);
+    assert_eq!(migrated["ironwood_output_zatoshis"], 1_000_000);
     assert_eq!(migrated["version"], "v6");
     assert_eq!(migrated["consensus_branch_id"], "nu7");
     assert_eq!(migrated["zip318_canonical"], true);
@@ -3968,7 +4040,10 @@ fn sapling_notes_of_both_scopes() -> (Vec<(String, String, String, String)>, Str
         AccountId::ZERO,
     )
     .expect("derive usk");
-    let dfvk = usk.sapling().to_diversifiable_full_viewing_key();
+    let dfvk = usk
+        .sapling()
+        .expect("from_seed derives the Sapling key")
+        .to_diversifiable_full_viewing_key();
     let mut tree = CommitmentTree::empty();
     let mut witnesses: Vec<IncrementalWitness> = Vec::new();
     let mut notes = Vec::new();
@@ -4285,7 +4360,7 @@ fn ironwood_spend_fixture(value: u64, nonce: u8) -> (String, String) {
         AccountId::ZERO,
     )
     .expect("derive test spending key");
-    let fvk = FullViewingKey::from(usk.orchard());
+    let fvk = FullViewingKey::from(usk.orchard().expect("from_seed derives the Orchard key"));
     let recipient = fvk.address_at(0u32, orchard::keys::Scope::External);
 
     let (rho_bytes, rho, rseed) = (0u8..=255)

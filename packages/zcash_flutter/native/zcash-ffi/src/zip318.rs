@@ -8,6 +8,12 @@
 //! builds, because each output is wallet change, which the Orchard builder
 //! pairs with a spend of its own at the same address.
 
+mod fees;
+mod lifecycle;
+mod prover;
+mod spacing;
+mod storage;
+
 use super::ironwood_build::{
     decode_orchard_notes, err, map_build_error, parse_orchard_family_spends, regtest_params,
     zatoshis, BuildError,
@@ -17,14 +23,14 @@ use serde_json::{json, Value};
 use std::convert::Infallible;
 use zcash_pool_migration::engine::{plan_migration, MigrationBackend, MigrationError};
 use zcash_pool_migration::preparation::{PrepInput, PrepOutput, PREP_TX_ACTIONS};
-use zcash_pool_migration::scheduling::SchedulingParams;
+use zcash_pool_migration::scheduling::{draw_anchor_boundary, AnchorGrid, SchedulingParams};
 use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
 use zcash_primitives::transaction::fees::zip317::FeeRule as Zip317FeeRule;
 use zcash_protocol::consensus::{BlockHeight, Network, NetworkType, NetworkUpgrade, Parameters};
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::zip318::{expiry_height, BlockSpacing};
-use zcash_transparent::builder::TransparentSigningSet;
+use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
 use zip32::AccountId;
 
 fn read_network(request: &Value) -> Result<NetworkType, BuildError> {
@@ -82,8 +88,9 @@ struct RequestBackend {
 
 impl MigrationBackend for RequestBackend {
     type Error = Infallible;
+    type Crossing = zcash_pool_migration::pools::crossing::OrchardToIronwood;
 
-    fn spendable_orchard_note_values(&self) -> Result<Vec<Zatoshis>, Infallible> {
+    fn spendable_source_note_values(&self) -> Result<Vec<Zatoshis>, Infallible> {
         Ok(self.notes.clone())
     }
 
@@ -96,6 +103,59 @@ impl MigrationBackend for RequestBackend {
     }
 }
 
+// The wallet owns the step identities, readiness and slip policy. Pass only
+// heights and retry kinds to the engine, never notes or signed transactions.
+fn timing(request: &Value, rng: &mut BuildRng) -> Result<Value, BuildError> {
+    let tip = BlockHeight::from_u32(read_height(request, "tip_height")?);
+    let spacing = if request.get("nu7_height").is_some() {
+        BlockSpacing::with_nu7_activation(read_height(request, "nu7_height")?.into())
+    } else {
+        BlockSpacing::UNIFORM
+    };
+    let schedule = SchedulingParams::ZIP_318;
+    match request["timing"].as_str() {
+        Some("anchor") => {
+            let activation = read_height(request, "nu63_height")?.into();
+            let funding = read_height(request, "funding_height")?.into();
+            let grid = AnchorGrid::new(schedule.anchor_bucket_interval(), spacing);
+            let boundary = draw_anchor_boundary(grid, activation, funding, tip, rng);
+            Ok(json!({"boundary": boundary.map(u32::from)}))
+        }
+        Some("expiry") => Ok(json!({"expiry": u32::from(expiry_height(&spacing, tip))})),
+        Some(mode @ ("shift" | "retry")) => {
+            let steps = request["steps"]
+                .as_object()
+                .ok_or_else(|| err("invalid_request", "expected steps by id"))?;
+            let from = if mode == "shift" {
+                BlockHeight::from_u32(read_height(request, "from_height")?)
+            } else {
+                tip
+            };
+            let late = mode == "shift" && spacing.exceeds(from, tip, read_height(request, "slip")?);
+            let mut result = serde_json::Map::new();
+            for (id, step) in steps {
+                let height = if mode == "shift" {
+                    spacing.shift(read_height(&request["steps"], id)?.into(), from, tip)
+                } else {
+                    let delay = match step.as_bool() {
+                        Some(true) => schedule.preparation_delay(),
+                        Some(false) => schedule.transfer_delay(),
+                        None => return Err(err("invalid_request", "expected preparation flag")),
+                    };
+                    spacing.advance(tip, delay.draw(rng))
+                };
+                let expiry = expiry_height(&spacing, height);
+                if expiry <= height {
+                    return Err(err("invalid_request", "no remaining expiry window"));
+                }
+                result.insert(id.clone(), json!([u32::from(height), u32::from(expiry)]));
+            }
+            Ok(json!({"late": late, "steps": result}))
+        }
+        _ => Err(err("invalid_request", "unknown ZIP 318 timing operation")),
+    }
+}
+
 /// Plans the migration of the Orchard notes `note_values` as of `tip_height`:
 /// the transfers (one canonical amount each, with its broadcast and expiry
 /// heights, in the shuffled order ZIP 318 asks for), and the preparation
@@ -105,6 +165,32 @@ impl MigrationBackend for RequestBackend {
 pub fn plan_zip318_migration_json(request: &Value) -> Result<Value, BuildError> {
     if !request.is_object() {
         return Err(err("invalid_request", "request must be a JSON object"));
+    }
+    if let Some(op) = request.get("engine") {
+        if ["timing", "fees", "rng_seed"]
+            .iter()
+            .any(|field| request.get(field).is_some())
+        {
+            return Err(err("invalid_request", "Ambiguous migration operation"));
+        }
+        if op != "preview" {
+            return lifecycle::run(request);
+        }
+    }
+    if request.get("fees").is_some() {
+        if ["note_values", "timing", "rng_seed"]
+            .iter()
+            .any(|field| request.get(field).is_some())
+        {
+            return Err(err("invalid_request", "ambiguous fee request"));
+        }
+        return fees::quote(request);
+    }
+    if request.get("timing").is_some() {
+        if request.get("note_values").is_some() {
+            return Err(err("invalid_request", "ambiguous ZIP 318 request"));
+        }
+        return timing(request, &mut read_rng(request)?);
     }
     let network = read_network(request)?;
     let regtest_nu63 = super::staged_regtest::read_activation_height(request, network)?;
@@ -126,9 +212,9 @@ pub fn plan_zip318_migration_json(request: &Value) -> Result<Value, BuildError> 
         tip: BlockHeight::from_u32(tip),
     };
     match network {
-        NetworkType::Main => plan_for(Network::MainNetwork, &backend, &mut rng),
-        NetworkType::Test => plan_for(Network::TestNetwork, &backend, &mut rng),
-        NetworkType::Regtest => plan_for(regtest_params(regtest_nu63), &backend, &mut rng),
+        NetworkType::Main => plan_for(Network::MainNetwork, &backend, &mut rng, request),
+        NetworkType::Test => plan_for(Network::TestNetwork, &backend, &mut rng, request),
+        NetworkType::Regtest => plan_for(regtest_params(regtest_nu63), &backend, &mut rng, request),
     }
 }
 
@@ -136,6 +222,7 @@ fn plan_for<P: Parameters>(
     params: P,
     backend: &RequestBackend,
     rng: &mut BuildRng,
+    request: &Value,
 ) -> Result<Value, BuildError> {
     let plan = plan_migration(&params, backend, rng).map_err(|e| match e {
         MigrationError::NothingToMigrate => err(
@@ -209,7 +296,7 @@ fn plan_for<P: Parameters>(
         })
         .collect();
     let denominations = plan.denominations();
-    Ok(json!({
+    let mut result = json!({
         "transfers": transfers,
         "preparation": layers,
         "direct_funding": preparation
@@ -226,7 +313,11 @@ fn plan_for<P: Parameters>(
         "preparation_fee_zatoshis": u64::from(denominations.prep_fees()),
         "preparation_transaction_count": preparation.transaction_count(),
         "migrated_zatoshis": u64::from(plan.value_migrated()),
-    }))
+    });
+    if request["engine"] == "preview" {
+        result["ticket"] = lifecycle::retain(&params, request, plan)?;
+    }
+    Ok(result)
 }
 
 /// Builds and proves one preparation transaction: it spends `orchard_spends`
@@ -401,6 +492,7 @@ fn build_prep_for<P: Parameters + Copy>(
     let result = builder
         .build(
             &TransparentSigningSet::new(),
+            &NoPqKeys,
             &[],
             &[orchard.ask],
             rng,
@@ -416,7 +508,7 @@ fn build_prep_for<P: Parameters + Copy>(
         || tx.sapling_bundle().is_some()
         || tx
             .transparent_bundle()
-            .is_some_and(|b| !b.vin.is_empty() || !b.vout.is_empty())
+            .is_some_and(|b| !b.vin().is_empty() || !b.vout().is_empty())
         || u32::from(tx.expiry_height()) != req.expiry
     {
         return Err(err(
@@ -452,11 +544,12 @@ mod tests {
     use super::*;
     use zcash_primitives::transaction::Transaction;
 
-    const SEED_HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    pub(super) const SEED_HEX: &str =
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
     /// Orchard notes of account 0 at its internal address, all in one tree,
     /// each as an `orchard_spends` entry witnessed at that tree's root.
-    fn notes_in_one_tree(values: &[u64]) -> Vec<Value> {
+    pub(super) fn notes_in_one_tree(values: &[u64]) -> Vec<Value> {
         use incrementalmerkletree::witness::IncrementalWitness;
         use orchard::keys::{FullViewingKey, Scope};
         use orchard::note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho};
@@ -473,7 +566,7 @@ mod tests {
             AccountId::ZERO,
         )
         .unwrap();
-        let fvk = FullViewingKey::from(usk.orchard());
+        let fvk = FullViewingKey::from(usk.orchard().expect("from_seed derives the Orchard key"));
         let recipient = fvk.address_at(0u32, Scope::Internal);
         let recipient_ua = zcash_address::unified::Address::try_from_items(
             Revision::R0,
@@ -516,6 +609,7 @@ mod tests {
             tree.append(leaf).unwrap();
             witnesses.push(IncrementalWitness::from_tree(tree.clone()).unwrap());
             parts.push((
+                hex::encode(note.nullifier(&fvk).to_bytes()),
                 *value,
                 hex::encode(rseed.as_bytes()),
                 hex::encode(rho_bytes),
@@ -525,10 +619,11 @@ mod tests {
         parts
             .into_iter()
             .zip(witnesses)
-            .map(|((value, rseed, rho), witness)| {
+            .map(|((nullifier, value, rseed, rho), witness)| {
                 let mut bytes = Vec::new();
                 write_incremental_witness(&witness, &mut bytes).unwrap();
                 json!({
+                    "nullifier":nullifier,
                     "value_zatoshis": value,
                     "recipient": recipient_ua,
                     "rseed": rseed,
@@ -541,6 +636,127 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn committed_crossing_resumes_proves_and_survives_a_rewind() {
+        let spends = notes_in_one_tree(&[1_015_000]);
+        let nf = &spends[0]["nullifier"];
+        let call = |op: &str, mut v: Value| {
+            v["engine"] = json!(op);
+            v["network"] = json!("regtest");
+            if v.get("tip_height").is_none() {
+                v["tip_height"] = json!(1000);
+            }
+            plan_zip318_migration_json(&v)
+        };
+        let preview = call(
+            "preview",
+            json!({"note_values":[1_015_000],"nullifiers":[nf]}),
+        )
+        .unwrap();
+        let consent = json!({"ticket":preview["ticket"],"seed":SEED_HEX,"orchard_spends":spends});
+        let committed = call("commit", consent.clone()).unwrap();
+        assert!(call("commit", consent).is_err());
+        let signed = &committed["snapshot"]["rows"][0];
+        assert_eq!(signed["state"], "signed");
+        assert_eq!(signed["amount"], 1_000_000);
+        let tip = signed["height"].as_u64().unwrap();
+        let mut req = json!({"snapshot":committed["snapshot"],"tip_height":tip,
+             "notes":[[nf,10]],"spent":[]});
+        let ready = call("advance", req.clone()).unwrap();
+        assert_eq!(ready["snapshot"]["action"], "prove");
+        req["snapshot"] = ready["snapshot"].clone();
+        req["id"] = signed["id"].clone();
+        req["anchor_height"] = req["snapshot"]["rows"][0]["anchor"].clone();
+        req["orchard_spends"] = json!(spends);
+        req["orchard_anchor"] = spends[0]["anchor"].clone();
+        req["ironwood_anchor"] = json!(hex::encode(orchard::Anchor::empty_tree().to_bytes()));
+        let proved = call("prove", req.clone()).unwrap();
+        assert_eq!(proved["snapshot"]["action"], "broadcast");
+        let bytes = hex::decode(proved["built"]["hex"].as_str().unwrap()).unwrap();
+        let tx = Transaction::read(&bytes[..], zcash_protocol::consensus::BranchId::Nu6_3).unwrap();
+        assert_eq!(tx.txid().to_string(), signed["txid"]);
+        req["snapshot"] = proved["snapshot"].clone();
+        req["txid"] = signed["txid"].clone();
+        let refused = call("refused", req.clone()).unwrap();
+        let sent = call("broadcast", req.clone()).unwrap();
+        req["snapshot"] = refused["snapshot"].clone();
+        assert_eq!(
+            call("advance", req.clone()).unwrap()["snapshot"]["action"],
+            "broadcast"
+        );
+        req["snapshot"] = sent["snapshot"].clone();
+        assert_eq!(
+            call("advance", req.clone()).unwrap()["snapshot"]["action"],
+            "wait"
+        );
+        req["tip_height"] = json!(tip + 1);
+        req["spent"] = json!([[nf, hex::encode(tx.txid().as_ref()), tip + 1]]);
+        let mined = call("advance", req.clone()).unwrap();
+        assert_eq!(mined["snapshot"]["action"], "complete");
+        req["spent"] = json!([]);
+        req["snapshot"] = mined["snapshot"].clone();
+        let rewind = call("advance", req.clone()).unwrap();
+        assert_eq!(rewind["snapshot"]["rows"][0]["state"], "broadcast");
+        req["snapshot"] = rewind["snapshot"].clone();
+        req["tip_height"] = signed["expiry"].clone();
+        let expired = call("advance", req.clone()).unwrap();
+        assert_eq!(expired["snapshot"]["action"], "rebuild");
+        req["snapshot"] = expired["snapshot"].clone();
+        req["seed"] = json!(SEED_HEX);
+        let rebuilt = call("rebuild", req).unwrap();
+        assert_ne!(rebuilt["snapshot"]["rows"][0]["txid"], signed["txid"]);
+    }
+
+    #[test]
+    fn commit_presigns_a_chain_before_its_feeder_exists() {
+        let values = vec![123_456_789u64; 15];
+        let notes = notes_in_one_tree(&values);
+        let nfs: Vec<_> = notes.iter().map(|n| &n["nullifier"]).collect();
+        let preview = plan_zip318_migration_json(
+            &json!({"engine":"preview","network":"regtest","tip_height":130,
+            "regtest_nu63_activation_height":122,"note_values":values,"nullifiers":nfs}),
+        )
+        .unwrap();
+        let commit=plan_zip318_migration_json(&json!({"engine":"commit","network":"regtest","tip_height":130,
+            "regtest_nu63_activation_height":122,"ticket":preview["ticket"],"orchard_spends":notes,"seed":SEED_HEX})).unwrap();
+        let state = &commit["snapshot"];
+        let rows = state["rows"].as_array().unwrap();
+        assert!(rows.iter().all(|r| r["state"] == "signed"));
+        assert_eq!(rows[1]["kind"], "preparation");
+        assert!(state["state"]["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tx| tx["kind"][0] == "preparation"
+                && !tx["depends"].as_array().unwrap().is_empty()));
+        let tip = rows[0]["height"].as_u64().unwrap();
+        let mut req = json!({"engine":"advance","network":"regtest","regtest_nu63_activation_height":122,
+            "snapshot":state,"tip_height":tip,"spent":[],"notes":nfs.iter().map(|n|json!([n,10])).collect::<Vec<_>>()});
+        let ready = plan_zip318_migration_json(&req).unwrap();
+        assert_eq!(ready["snapshot"]["action"], "prove");
+        let mut missing = req.clone();
+        missing["notes"] = json!([]);
+        missing["tip_height"] = json!(tip + 10);
+        let displaced = plan_zip318_migration_json(&missing).unwrap();
+        assert_eq!(displaced["snapshot"]["action"], "replan");
+        // A later wallet input can disappear while the first is still due.
+        let later = nfs
+            .iter()
+            .find(|nf| !rows[0]["spends"].as_array().unwrap().contains(nf))
+            .unwrap();
+        req["spent"] = json!([[later, "02".repeat(32), tip]]);
+        let held = plan_zip318_migration_json(&req).unwrap();
+        assert_eq!(held["snapshot"]["action"], "replan");
+        req["spent"] = json!([[rows[0]["spends"][0], "01".repeat(32), tip]]);
+        let conflict = plan_zip318_migration_json(&req).unwrap();
+        assert_eq!(conflict["snapshot"]["action"], "replan");
+        req["engine"] = json!("cancel");
+        assert_eq!(
+            plan_zip318_migration_json(&req).unwrap()["snapshot"]["state"]["status"],
+            "cancelled"
+        );
+    }
+
     fn plan(values: &[u64]) -> Result<Value, BuildError> {
         plan_zip318_migration_json(&json!({
             "network": "regtest",
@@ -549,6 +765,41 @@ mod tests {
             "note_values": values,
             "rng_seed": "07".repeat(32),
         }))
+    }
+
+    #[test]
+    fn anchor_uses_the_scanned_tip_and_never_the_newest_boundary() {
+        for i in 0..64 {
+            let mut request = json!({"timing": "anchor", "tip_height": 1439, "nu63_height": 40,
+                "funding_height": 100, "rng_seed": format!("{i:02x}").repeat(32)});
+            let draw = |r: &Value| plan_zip318_migration_json(r).unwrap()["boundary"].as_u64();
+            assert!(matches!(draw(&request), Some(720 | 864 | 1008 | 1152)));
+            request["funding_height"] = json!(1152);
+            assert_eq!(draw(&request), Some(1152));
+            request["funding_height"] = json!(1153);
+            assert_eq!(draw(&request), None);
+        }
+    }
+
+    #[test]
+    fn retries_keep_ids_and_use_the_distribution_for_each_kind() {
+        let mut rng = read_rng(&json!({"rng_seed": "07".repeat(32)})).unwrap();
+        let mut reference = read_rng(&json!({"rng_seed": "07".repeat(32)})).unwrap();
+        for _ in 0..128 {
+            let batch = timing(
+                &json!({"timing":"retry","tip_height": 1200,"nu7_height":1200,
+                "steps":{"2":true,"7":false}}),
+                &mut rng,
+            )
+            .unwrap();
+            for (id, delay) in [
+                ("2", SchedulingParams::ZIP_318.preparation_delay()),
+                ("7", SchedulingParams::ZIP_318.transfer_delay()),
+            ] {
+                let blocks = delay.draw(&mut reference);
+                assert_eq!(batch["steps"][id], json!([1200 + blocks * 3, 207360]));
+            }
+        }
     }
 
     #[test]

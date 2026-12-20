@@ -125,6 +125,28 @@ void main() {
       expect(summary.toJson()['consensus_branch_id'], isNull);
     });
 
+    test('round-trips an NU8 summary with legacy and PQ outputs', () {
+      final json = v5Json();
+      final transparent = json['transparent'] as Map<String, dynamic>;
+      transparent['has_pq'] = true;
+      final summary = ZcashTransactionSummary.fromJson({
+        ...json,
+        'version': 'v7',
+        'header': 0x80000007,
+        'version_group_id': 0x8787a320,
+        'consensus_branch_id': 'nu8',
+        'consensus_branch_id_hex': '42e13092',
+      });
+      expect(summary.version.label, 'v7');
+      expect(summary.consensusBranchId, 'nu8');
+      expect(summary.transparent.outputs.first.outputIndex, 0);
+      final encoded = summary.toJson();
+      expect(encoded['version'], 'v7');
+      expect((encoded['transparent'] as Map)['has_pq'], isTrue);
+      final legacy = ZcashTransactionSummary.fromJson(v5Json());
+      expect(legacy.transparent.toJson().containsKey('has_pq'), isFalse);
+    });
+
     test('rejects an unknown transaction version', () {
       expect(
         () => ZcashTransactionVersion.fromJson('v99'),

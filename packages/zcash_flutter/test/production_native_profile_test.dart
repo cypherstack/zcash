@@ -35,6 +35,27 @@ void main() {
     );
   });
 
+  for (final key in ['zip318_scheduling', 'zip318_engine']) {
+    test('the wallet rejects a library without $key', () {
+      final current = nativeCapabilities();
+      requireProductionWalletNativeCapabilities(current);
+      final legacy = NativeCapabilitySnapshot({
+        for (final entry in current.statuses.entries)
+          if (entry.key.jsonKey != key) entry.key: entry.value,
+      });
+      expect(
+        () => requireProductionWalletNativeCapabilities(legacy),
+        throwsA(
+          isA<ZcashProductionNativeCapabilitiesException>().having(
+            (error) => error.toString(),
+            'message',
+            contains(key),
+          ),
+        ),
+      );
+    });
+  }
+
   test('the assertion reports every missing production capability', () {
     final capabilities = NativeCapabilitySnapshot({
       for (final capability

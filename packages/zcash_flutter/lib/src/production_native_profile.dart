@@ -38,6 +38,8 @@ const productionWalletNativeFeatureProfile = ZcashNativeFeatureProfile(
     NativeCapability.saplingTransactionBuild,
     NativeCapability.ironwoodNoteDiscovery,
     NativeCapability.ironwoodTransactionBuild,
+    NativeCapability.zip318Scheduling,
+    NativeCapability.zip318Engine,
     NativeCapability.memoRead,
   },
 );

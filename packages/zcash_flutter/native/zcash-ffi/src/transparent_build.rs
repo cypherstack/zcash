@@ -5,11 +5,11 @@ use serde_json::{json, Value};
 use zcash_keys::address::Address;
 use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
 use zcash_primitives::transaction::fees::fixed::FeeRule as FixedFeeRule;
-use zcash_protocol::consensus::{BlockHeight, Network, NetworkType, Parameters};
+use zcash_protocol::consensus::{BlockHeight, Network, NetworkType, NetworkUpgrade, Parameters};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::{Zatoshis, MAX_MONEY};
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::builder::TransparentSigningSet;
+use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
 use zcash_transparent::bundle::{OutPoint, TxOut};
 
 const TRANSPARENT_BUILD_VERSION: u64 = 1;
@@ -138,44 +138,17 @@ pub fn build_transparent_transaction_json(request: &Value) -> Result<Value, Buil
 }
 
 pub(crate) fn regtest_params() -> LocalNetwork {
-    LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(1)),
-        blossom: Some(BlockHeight::from_u32(1)),
-        heartwood: Some(BlockHeight::from_u32(1)),
-        canopy: Some(BlockHeight::from_u32(1)),
-        nu5: Some(BlockHeight::from_u32(1)),
-        nu6: None,
-        nu6_1: None,
-        nu6_2: None,
-        nu6_3: None,
-        nu7: None,
-    }
+    LocalNetwork::new(&[(NetworkUpgrade::Nu5, BlockHeight::from_u32(1))]).expect("one activation")
 }
 
 #[cfg(test)]
 pub(crate) fn regtest_nu63_params() -> LocalNetwork {
-    LocalNetwork {
-        overwinter: Some(BlockHeight::from_u32(1)),
-        sapling: Some(BlockHeight::from_u32(1)),
-        blossom: Some(BlockHeight::from_u32(1)),
-        heartwood: Some(BlockHeight::from_u32(1)),
-        canopy: Some(BlockHeight::from_u32(1)),
-        nu5: Some(BlockHeight::from_u32(1)),
-        nu6: Some(BlockHeight::from_u32(1)),
-        nu6_1: Some(BlockHeight::from_u32(1)),
-        nu6_2: Some(BlockHeight::from_u32(1)),
-        nu6_3: Some(BlockHeight::from_u32(1)),
-        nu7: None,
-    }
+    LocalNetwork::new(&[(NetworkUpgrade::Nu6_3, BlockHeight::from_u32(1))]).expect("one activation")
 }
 
 #[cfg(test)]
 pub(crate) fn regtest_nu7_params() -> LocalNetwork {
-    LocalNetwork {
-        nu7: Some(BlockHeight::from_u32(1)),
-        ..regtest_nu63_params()
-    }
+    LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))]).expect("one activation")
 }
 
 fn zatoshis(value: u64, field: &str) -> Result<Zatoshis, BuildError> {
@@ -272,6 +245,7 @@ pub(crate) fn build_generic<P: Parameters + Copy>(
     let result = builder
         .build(
             &signing_set,
+            &NoPqKeys,
             &[],
             &[],
             ZeroRng,

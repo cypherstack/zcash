@@ -14,6 +14,7 @@ use zcash_client_backend::{
     proto::compact_formats::CompactBlock,
     scanning::{scan_block, ScanBlockError, ScanningKeys, SpendIdentifiers},
 };
+use zcash_keys::keys::transparent::{AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex};
 use zcash_keys::{
     address::{Address, UnifiedAddress},
     encoding::{
@@ -32,7 +33,6 @@ use zcash_protocol::{
 };
 use zcash_script::script::{self, Evaluable};
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::keys::{AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex};
 use zip32::{AccountId, DiversifierIndex};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -65,6 +65,8 @@ pub extern "C" fn zcash_ffi_capabilities() -> *mut c_char {
                 "orchard_transaction_build": ORCHARD_TX_BUILD_STATUS,
                 "ironwood_note_discovery": IRONWOOD_NOTE_DISCOVERY_STATUS,
                 "ironwood_transaction_build": IRONWOOD_TX_BUILD_STATUS,
+                "zip318_scheduling": IRONWOOD_TX_BUILD_STATUS,
+                "zip318_engine": IRONWOOD_TX_BUILD_STATUS,
                 "memo_read": "supported",
             }
         }))
@@ -1906,7 +1908,9 @@ impl TryFromAddress for UnifiedReceiverInventory {
                         "transparent",
                         Some(ZcashAddress::from_transparent_p2sh(net, *data).encode()),
                     ),
-                    unified::Receiver::Unknown { .. } => ("unknown", "unknown", None),
+                    unified::Receiver::PqP2sh(_) | unified::Receiver::Unknown { .. } => {
+                        ("unknown", "unknown", None)
+                    }
                 };
                 UnifiedReceiverInventoryEntry {
                     index,
@@ -2025,7 +2029,9 @@ impl TryFromAddress for DecodedAddress {
                 unified::Receiver::Sapling(_) => has_sapling = true,
                 unified::Receiver::P2pkh(_) => transparent_kind = Some("p2pkh"),
                 unified::Receiver::P2sh(_) => transparent_kind = Some("p2sh"),
-                unified::Receiver::Unknown { .. } => unknown_receivers += 1,
+                unified::Receiver::PqP2sh(_) | unified::Receiver::Unknown { .. } => {
+                    unknown_receivers += 1
+                }
             }
         }
 
@@ -2336,6 +2342,7 @@ fn activation_heights_for_params<P: Parameters>(params: &P) -> Vec<Value> {
         NetworkUpgrade::Nu6_2,
         NetworkUpgrade::Nu6_3,
         NetworkUpgrade::Nu7,
+        NetworkUpgrade::Nu8,
     ]
     .into_iter()
     .filter_map(|upgrade| {
@@ -2991,7 +2998,7 @@ fn validate_transparent_xpub_key(key: &str, network_type: NetworkType) -> Value 
     let mut key_data = [0u8; 65];
     key_data[..32].copy_from_slice(&payload[9..41]);
     key_data[32..].copy_from_slice(&payload[41..74]);
-    let key_data_ok = zcash_transparent::keys::AccountPubKey::deserialize(&key_data).is_ok();
+    let key_data_ok = zcash_keys::keys::transparent::AccountPubKey::deserialize(&key_data).is_ok();
 
     if !key_data_ok {
         return validation_result(
@@ -3088,7 +3095,10 @@ fn derive_sapling_spending_key_str(
         Network::TestNetwork => UnifiedSpendingKey::from_seed(&TestNetwork, seed, account),
     }
     .map_err(|e| format!("key derivation error: {:?}", e))?;
-    Ok(encode_extended_spending_key(hrp, usk.sapling()))
+    Ok(encode_extended_spending_key(
+        hrp,
+        usk.sapling().expect("from_seed derives the Sapling key"),
+    ))
 }
 
 #[no_mangle]
@@ -3275,7 +3285,7 @@ fn derive_transparent_xpub(
 }
 
 fn encode_transparent_xpub(
-    account_pub_key: &zcash_transparent::keys::AccountPubKey,
+    account_pub_key: &zcash_keys::keys::transparent::AccountPubKey,
     net: &Network,
     account_index: u32,
 ) -> Result<String, String> {
@@ -3390,14 +3400,17 @@ fn derive_ua_json(
         .sapling()
         .map(|pa| ZcashAddress::from_sapling(network_type, pa.to_bytes()).to_string());
 
-    let transparent_str = ua.transparent().map(|ta| match ta {
-        TransparentAddress::PublicKeyHash(data) => {
-            ZcashAddress::from_transparent_p2pkh(network_type, *data).to_string()
-        }
-        TransparentAddress::ScriptHash(data) => {
-            ZcashAddress::from_transparent_p2sh(network_type, *data).to_string()
-        }
-    });
+    let transparent_str = ua
+        .transparent()
+        .and_then(|r| r.legacy())
+        .map(|ta| match ta {
+            TransparentAddress::PublicKeyHash(data) => {
+                ZcashAddress::from_transparent_p2pkh(network_type, *data).to_string()
+            }
+            TransparentAddress::ScriptHash(data) => {
+                ZcashAddress::from_transparent_p2sh(network_type, *data).to_string()
+            }
+        });
 
     let orchard_str = ua.orchard().and_then(|oa| {
         let orchard_ua = UnifiedAddress::from_receivers(Some(*oa), None, None, None, None)?;
@@ -3526,7 +3539,7 @@ pub extern "C" fn zcash_ffi_transparent_address_from_ivk(
 
         let (scope_label, address) = match scope {
             0 => {
-                let ivk = match zcash_transparent::keys::ExternalIvk::deserialize(&key_data) {
+                let ivk = match zcash_keys::keys::transparent::ExternalIvk::deserialize(&key_data) {
                     Ok(ivk) => ivk,
                     Err(e) => {
                         return json_err("invalid_ivk", &format!("invalid external ivk: {e:?}"))
@@ -3543,7 +3556,7 @@ pub extern "C" fn zcash_ffi_transparent_address_from_ivk(
                 }
             }
             1 => {
-                let ivk = match zcash_transparent::keys::InternalIvk::deserialize(&key_data) {
+                let ivk = match zcash_keys::keys::transparent::InternalIvk::deserialize(&key_data) {
                     Ok(ivk) => ivk,
                     Err(e) => {
                         return json_err("invalid_ivk", &format!("invalid internal ivk: {e:?}"))
@@ -3597,7 +3610,7 @@ fn derive_transparent_addr(
     key_data[..32].copy_from_slice(&payload[9..41]);
     key_data[32..].copy_from_slice(&payload[41..74]);
 
-    let account_pub_key = zcash_transparent::keys::AccountPubKey::deserialize(&key_data)
+    let account_pub_key = zcash_keys::keys::transparent::AccountPubKey::deserialize(&key_data)
         .map_err(|e| format!("invalid xpub key data: {:?}", e))?;
     let external_ivk = account_pub_key
         .derive_external_ivk()
@@ -3685,10 +3698,18 @@ pub extern "C" fn zcash_ffi_transaction_txid(tx_hex_ptr: *const c_char) -> *mut 
 
         match read_full_transaction(&bytes) {
             Ok(tx) => {
-                // ZIP 244 auth digests apply to v5 and to v6 (ZIP 229).
+                // Authorization digests apply from v5 onward.
                 let auth_digest = match tx.version() {
-                    TxVersion::V5 | TxVersion::V6 => {
-                        Value::from(hex::encode(tx.auth_commitment().as_bytes()))
+                    TxVersion::V5 | TxVersion::V6 | TxVersion::V7 => {
+                        match tx.auth_commitment(&()) {
+                            Ok(digest) => Value::from(hex::encode(digest.as_bytes())),
+                            Err(_) => {
+                                return json_err(
+                                    "invalid_transaction",
+                                    "could not compute auth digest",
+                                )
+                            }
+                        }
                     }
                     _ => Value::Null,
                 };
@@ -4036,23 +4057,21 @@ fn read_full_transaction(bytes: &[u8]) -> Result<Transaction, ()> {
 fn decode_transaction_json(bytes: &[u8], network: NetworkType) -> Result<Value, ()> {
     let tx = read_full_transaction(bytes)?;
 
+    let is_coinbase = zcash_primitives::transaction::coinbase::is_coinbase(&tx);
     let transparent = match tx.transparent_bundle() {
         Some(b) => {
-            let is_coinbase = b.vin.len() == 1
-                && b.vin[0].prevout().hash() == &[0; 32]
-                && b.vin[0].prevout().n() == u32::MAX;
             let inputs = b
-                .vin
+                .vin()
                 .iter()
                 .map(|input| {
                     json!({
-                        "prevout_txid": input.prevout().txid().to_string(),
+                        "prevout_txid": zcash_protocol::TxId::from_bytes(*input.prevout().hash()).to_string(),
                         "prevout_index": input.prevout().n(),
                     })
                 })
                 .collect::<Vec<_>>();
             let outputs = b
-                .vout
+                .vout()
                 .iter()
                 .enumerate()
                 .map(|(index, output)| {
@@ -4074,8 +4093,9 @@ fn decode_transaction_json(bytes: &[u8], network: NetworkType) -> Result<Value, 
                 .collect::<Vec<_>>();
             json!({
                 "present": true,
-                "vin": b.vin.len(),
-                "vout": b.vout.len(),
+                "has_pq": b.has_pq(),
+                "vin": b.vin().len(),
+                "vout": b.vout().len(),
                 "is_coinbase": is_coinbase,
                 "inputs": inputs,
                 "outputs": outputs,
@@ -4085,7 +4105,7 @@ fn decode_transaction_json(bytes: &[u8], network: NetworkType) -> Result<Value, 
             "present": false,
             "vin": 0,
             "vout": 0,
-            "is_coinbase": false,
+            "is_coinbase": is_coinbase,
             "inputs": [],
             "outputs": [],
         }),
@@ -4120,9 +4140,9 @@ fn decode_transaction_json(bytes: &[u8], network: NetworkType) -> Result<Value, 
         None => json!({ "present": false, "joinsplits": 0 }),
     };
 
-    // Only v5 and v6 (ZIP 229) serialize the branch id; earlier versions report null.
+    // Versions from v5 serialize the branch id; earlier versions report null.
     let (branch_label, branch_hex) = match tx.version() {
-        TxVersion::V5 | TxVersion::V6 => {
+        TxVersion::V5 | TxVersion::V6 | TxVersion::V7 => {
             let branch = tx.consensus_branch_id();
             (
                 Value::from(branch_id_label(branch)),
@@ -4157,6 +4177,7 @@ fn tx_version_label(version: TxVersion) -> &'static str {
         TxVersion::V4 => "v4",
         TxVersion::V5 => "v5",
         TxVersion::V6 => "v6",
+        TxVersion::V7 => "v7",
     }
 }
 
@@ -4185,6 +4206,7 @@ fn branch_id_label(branch: BranchId) -> &'static str {
         BranchId::Nu6_2 => "nu6.2",
         BranchId::Nu6_3 => "nu6.3",
         BranchId::Nu7 => "nu7",
+        BranchId::Nu8 => "nu8",
     }
 }
 

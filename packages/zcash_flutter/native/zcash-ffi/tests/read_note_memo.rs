@@ -166,7 +166,10 @@ fn sapling_payment_hex(value: u64, memo: &[u8]) -> String {
     let seed = hex::decode(TEST_SEED_HEX).expect("seed hex");
     let usk = UnifiedSpendingKey::from_seed(&Network::TestNetwork, &seed, zip32::AccountId::ZERO)
         .expect("spending key");
-    let dfvk = usk.sapling().to_diversifiable_full_viewing_key();
+    let dfvk = usk
+        .sapling()
+        .expect("from_seed derives the Sapling key")
+        .to_diversifiable_full_viewing_key();
     let note = sapling::Note::from_parts(
         dfvk.default_address().1,
         NoteValue::from_raw(value),

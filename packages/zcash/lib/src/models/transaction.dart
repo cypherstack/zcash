@@ -44,7 +44,10 @@ enum ZcashTransactionVersion {
   v5,
 
   /// ZIP 229, added by NU6.3.
-  v6;
+  v6,
+
+  /// ZIP 248, accepted from NU8.
+  v7;
 
   String get label => switch (this) {
     ZcashTransactionVersion.sprout => 'sprout',
@@ -52,6 +55,7 @@ enum ZcashTransactionVersion {
     ZcashTransactionVersion.v4 => 'v4',
     ZcashTransactionVersion.v5 => 'v5',
     ZcashTransactionVersion.v6 => 'v6',
+    ZcashTransactionVersion.v7 => 'v7',
   };
 
   factory ZcashTransactionVersion.fromJson(String value) => switch (value) {
@@ -60,6 +64,7 @@ enum ZcashTransactionVersion {
     'v4' => ZcashTransactionVersion.v4,
     'v5' => ZcashTransactionVersion.v5,
     'v6' => ZcashTransactionVersion.v6,
+    'v7' => ZcashTransactionVersion.v7,
     _ => throw FormatException('Unknown transaction version: $value'),
   };
 }
@@ -119,6 +124,11 @@ class ZcashTransparentBundleSummary {
   final int vin;
   final int vout;
   final bool isCoinbase;
+
+  /// True when additional post-quantum inputs or outputs are present.
+  /// The lists and counts in this summary cover only the legacy outpoints.
+  final bool hasPq;
+
   final List<ZcashTransparentInputSummary> inputs;
   final List<ZcashTransparentOutputSummary> outputs;
 
@@ -127,6 +137,7 @@ class ZcashTransparentBundleSummary {
     required this.vin,
     required this.vout,
     this.isCoinbase = false,
+    this.hasPq = false,
     this.inputs = const [],
     this.outputs = const [],
   });
@@ -137,6 +148,7 @@ class ZcashTransparentBundleSummary {
         vin: (json['vin'] as num?)?.toInt() ?? 0,
         vout: (json['vout'] as num?)?.toInt() ?? 0,
         isCoinbase: json['is_coinbase'] as bool? ?? false,
+        hasPq: json['has_pq'] as bool? ?? false,
         inputs: [
           for (final value in json['inputs'] as List? ?? const [])
             ZcashTransparentInputSummary.fromJson(
@@ -156,6 +168,7 @@ class ZcashTransparentBundleSummary {
     'vin': vin,
     'vout': vout,
     'is_coinbase': isCoinbase,
+    if (hasPq) 'has_pq': true,
     'inputs': [for (final input in inputs) input.toJson()],
     'outputs': [for (final output in outputs) output.toJson()],
   };
