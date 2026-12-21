@@ -422,13 +422,43 @@ fn exact_shielded_selection_at_cap_never_truncates_a_sweep() {
 // Fault injection is test-only and runs while the wallet is closed. At first
 // handoff the trigger fires *after* upstream extraction has written the spend.
 fn inject(dir: &tempfile::TempDir, sql: &str) {
+    raw(dir).execute_batch(sql).unwrap();
+}
+
+fn raw(dir: &tempfile::TempDir) -> rusqlite::Connection {
     use rusqlite::{ffi, Connection};
     let c = Connection::open(dir.path().join("wallet.db")).unwrap();
     assert_eq!(
         unsafe { ffi::sqlite3_key(c.handle(), KEY.as_ptr().cast(), 32) },
         ffi::SQLITE_OK
     );
-    c.execute_batch(sql).unwrap();
+    c
+}
+
+// A store from an earlier release lacks the migrations added since. Here one
+// that writes nothing for a wallet without an account is forgotten.
+#[test]
+fn open_applies_a_migration_the_store_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = |op: &str| {
+        let req = json!({"op":op,"path":dir.path().join("wallet.db"),"wallet":"fixture","network":"regtest","regtest_nu63_activation_height":100_000,"fingerprint":"00".repeat(32)});
+        let handle = access(&req, &KEY).unwrap()["handle"].clone();
+        access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+    };
+    // ensure_default_transparent_address
+    let lacking = "FROM schemer_migrations WHERE id = x'702cf97b83954edcb5845c9f87f0ef35'";
+    let applied = || {
+        raw(&dir)
+            .query_row(&format!("SELECT count(*) {lacking}"), [], |r| {
+                r.get::<_, u32>(0)
+            })
+            .unwrap()
+    };
+    session("create");
+    assert_eq!(applied(), 1);
+    inject(&dir, &format!("DELETE {lacking}"));
+    session("open");
+    assert_eq!(applied(), 1);
 }
 
 #[test]

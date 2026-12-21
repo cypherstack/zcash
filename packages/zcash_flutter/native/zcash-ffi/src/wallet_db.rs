@@ -380,11 +380,14 @@ impl Wallet {
             prepared: None,
             _lease: lease,
         };
-        if create {
+        let migrate = |instance: &mut Self| {
             WalletMigrator::new()
                 .with_external_migrations(vec![Box::new(WalletIdentity)])
                 .init_or_migrate(&mut instance.db())
-                .map_err(|_| Unavailable)?;
+                .map_err(|_| Unavailable)
+        };
+        if create {
+            migrate(&mut instance)?;
             instance.conn.execute(
                 "INSERT INTO ext_stack_identity VALUES(1,?,?,2,?,?,NULL)",
                 (wallet, network, fingerprint, activation),
@@ -393,6 +396,12 @@ impl Wallet {
         let birthday:Option<Vec<u8>>=instance.conn.query_row(
             "SELECT birthday FROM ext_stack_identity WHERE id=1 AND wallet=? AND network=? AND format=2 AND fingerprint=? AND activation IS ?",
             (wallet,network,fingerprint,activation), |r|r.get(0))?;
+        if !create {
+            // A store made by an earlier release takes the schema migrations
+            // added since, once it is known to be this wallet's. A change that
+            // the migrator cannot carry needs a new format number above.
+            migrate(&mut instance)?;
+        }
         match (instance.db().get_account_ids()?.as_slice(), birthday) {
             ([], None) => (),
             ([id], Some(encoded)) => {
