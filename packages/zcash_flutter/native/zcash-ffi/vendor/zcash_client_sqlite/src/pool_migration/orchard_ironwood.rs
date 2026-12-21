@@ -367,6 +367,30 @@ impl<C: Borrow<Connection>, P, CL> PoolMigrationRead for PoolMigrations<C, P, CL
     }
 }
 
+impl<P, CL, R> crate::WalletDb<crate::SqlTransaction<'_>, P, CL, R> {
+    /// Update an existing Orchard migration in the wallet transaction that
+    /// acquires its proof locks or records the result of a submission.
+    /// Refuse stale updates after cancellation or supersession.
+    pub fn replace_orchard_migration(
+        &mut self,
+        account: AccountUuid,
+        migration: crate::pool_migration::MigrationUuid,
+        state: &MigrationState,
+    ) -> Result<(), Error> {
+        let tx = self.conn.0;
+        let account_id =
+            crate::wallet::get_account_ref(tx, account).map_err(|e| Error::Wallet(Box::new(e)))?;
+        let current = Store::new(&**tx, &TABLES, account_id).list_migrations()?;
+        if !current
+            .iter()
+            .any(|m| m.id() == migration && !m.status().is_terminal())
+        {
+            return Err(Error::Corrupt("migration is no longer active"));
+        }
+        store::replace_migration(tx, &TABLES, account_id, state)
+    }
+}
+
 impl<C, P, CL> PoolMigrationWrite for PoolMigrations<C, P, CL>
 where
     C: BorrowMut<Connection>,
@@ -456,10 +480,9 @@ where
     /// signatures it assembles, so a PCZT that would not survive broadcast is rejected here
     /// rather than recorded. The outputs are recovered by trial decryption under the account's
     /// unified full viewing key (every real output of a migration transaction is internal to the
-    /// migrating account; the padded dummies decrypt under no key). Idempotent: every write it
-    /// makes upserts, so a consumer that crashed between obtaining these bytes and submitting
-    /// them obtains the same bytes, over the same record, when the drive loop offers the
-    /// broadcast again.
+    /// migrating account; the padded dummies decrypt under no key). Extraction can produce
+    /// different binding signatures for the same txid. Use
+    /// [Self::take_transaction_for_broadcast_with_extension] for exact-byte retries.
     ///
     /// After submitting, the consumer records the outcome exactly as before:
     /// [`MigrationState::mark_broadcast`] on success, or
@@ -477,6 +500,26 @@ where
         state: &MigrationState,
         proved: MigrationTransferId,
     ) -> Result<zcash_primitives::transaction::Transaction, Error> {
+        self.take_transaction_for_broadcast_with_extension(rng, state, proved, |_, _| Ok(()))
+    }
+
+    /// Like [Self::take_transaction_for_broadcast], with a restricted extension write
+    /// committed together with the wallet spend. Persist the first wire encoding here.
+    /// For retries read that encoding instead of finalizing the PCZT again.
+    pub fn take_transaction_for_broadcast_with_extension<R, F>(
+        &mut self,
+        rng: R,
+        state: &MigrationState,
+        proved: MigrationTransferId,
+        persist: F,
+    ) -> Result<zcash_primitives::transaction::Transaction, Error>
+    where
+        R: rand_core::Rng + rand_core::CryptoRng,
+        F: FnOnce(
+            &crate::ExtensionTransaction<'_>,
+            &zcash_primitives::transaction::Transaction,
+        ) -> Result<(), Error>,
+    {
         let row = state
             .transactions()
             .iter()
@@ -568,6 +611,7 @@ where
 
         let params = &self.params;
         self.store.replace_migration_with(state, |dbtx| {
+            persist(&crate::ExtensionTransaction { conn: dbtx }, &tx)?;
             let tx_ref = crate::wallet::store_transaction_to_be_sent(
                 dbtx,
                 params,
