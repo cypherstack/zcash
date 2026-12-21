@@ -18,7 +18,7 @@ use zcash_pool_migration::{
         advance_migration, classify_input_observations, AdvanceConfig, DuenessTargets,
         InputObservation, ReorgSettleDepth, ReplanThreshold, StepSatisfiability,
     },
-    state::AdvanceStep,
+    state::{AdvanceStep, Blocker},
 };
 use zcash_primitives::transaction::TxId;
 use zcash_protocol::consensus::BranchId;
@@ -769,8 +769,37 @@ fn run_for<P: Parameters + Copy>(params: P, req: &Value) -> ResultOf<Value> {
     }
     Ok(
         json!({"snapshot":{"chain":chain,"state":storage::encode(&state),
+        "upcoming":upcoming(&state, tip, id),
         "tip":u32::from(tip),"rows":rows,"action":action,"id":id.map(u32::from)},"built":built}),
     )
+}
+
+pub(super) fn upcoming(
+    state: &MigrationState,
+    tip: BlockHeight,
+    id: Option<MigrationTransferId>,
+) -> Option<Value> {
+    // This is the next proof to display, never permission to send. Prefer
+    // the driver's choice, then transactions whose own producers have mined.
+    state
+        .transaction_statuses(DuenessTargets::at(tip + 1))
+        .into_iter()
+        .filter(|tx| tx.state() == MigrationTxState::Signed)
+        .filter_map(|tx| {
+            let waits = match tx.blocked_on() {
+                Some(Blocker::Dependencies) => true,
+                None | Some(Blocker::Schedule | Blocker::AnchorBoundary) => false,
+                _ => return None,
+            };
+            Some((
+                id != Some(tx.id()),
+                waits,
+                tx.scheduled_height(),
+                u32::from(tx.id()),
+            ))
+        })
+        .min()
+        .map(|(_, waits, _, id)| json!({"id": id, "waits": waits}))
 }
 
 #[cfg(test)]

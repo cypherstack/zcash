@@ -664,6 +664,10 @@ mod tests {
              "notes":[[nf,10]],"spent":[]});
         let ready = call("advance", req.clone()).unwrap();
         assert_eq!(ready["snapshot"]["action"], "prove");
+        assert_eq!(
+            ready["snapshot"]["upcoming"],
+            json!({"id": ready["snapshot"]["id"], "waits": false})
+        );
         req["snapshot"] = ready["snapshot"].clone();
         req["id"] = signed["id"].clone();
         req["anchor_height"] = req["snapshot"]["rows"][0]["anchor"].clone();
@@ -729,11 +733,31 @@ mod tests {
             .iter()
             .any(|tx| tx["kind"][0] == "preparation"
                 && !tx["depends"].as_array().unwrap().is_empty()));
+        // Once every independently funded step has gone out, each
+        // remaining proof must wait for its producer to mine.
+        let mut pending = storage::decode(&state["state"]).unwrap();
+        let independent: Vec<_> = pending
+            .transactions()
+            .iter()
+            .filter(|tx| tx.depends_on().is_empty())
+            .map(|tx| tx.id())
+            .collect();
+        for id in independent {
+            pending.mark_broadcast(id);
+        }
+        assert_eq!(
+            lifecycle::upcoming(&pending, 130.into(), None).unwrap()["waits"],
+            true
+        );
         let tip = rows[0]["height"].as_u64().unwrap();
         let mut req = json!({"engine":"advance","network":"regtest","regtest_nu63_activation_height":122,
             "snapshot":state,"tip_height":tip,"spent":[],"notes":nfs.iter().map(|n|json!([n,10])).collect::<Vec<_>>()});
         let ready = plan_zip318_migration_json(&req).unwrap();
         assert_eq!(ready["snapshot"]["action"], "prove");
+        assert_eq!(
+            ready["snapshot"]["upcoming"],
+            json!({"id": ready["snapshot"]["id"], "waits": false})
+        );
         let mut missing = req.clone();
         missing["notes"] = json!([]);
         missing["tip_height"] = json!(tip + 10);
