@@ -516,67 +516,17 @@ fn parse_watched_nullifiers(payload: &Value) -> Result<WatchedNullifiers, Scanne
 ))]
 type PoolWitnessCollectors<H> = (Vec<(H, bool)>, Vec<(u64, usize)>);
 
-/// The witnesses of the notes a scan found, by note index, the witnesses it
-/// was given to advance, by their caller's id, and the root of the tree
-/// after the last block.
+/// The witnesses of this scan's notes, by note index, and the root of the
+/// tree after the last block.
 #[cfg(any(
     feature = "sapling-spend-build",
     feature = "orchard-note-discovery",
     feature = "ironwood-note-discovery"
 ))]
-type WitnessExport = (Vec<(usize, String)>, Vec<(String, String)>, Option<String>);
-
-/// The `tracked_witnesses` of one pool: witnesses from an earlier scan, each
-/// with an id that means something to the caller only. A scan appends its
-/// commitments to them, so that a range can be scanned in pieces.
-fn parse_tracked_witnesses(
-    payload: &Value,
-    pool: &str,
-) -> Result<Vec<(String, String)>, ScannerError> {
-    fn invalid(message: &str) -> ScannerError {
-        ScannerError::new("invalid_tracked_witnesses", message)
-    }
-
-    let value = match payload.get("tracked_witnesses") {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(value) => value,
-    };
-    let pools = value
-        .as_object()
-        .ok_or_else(|| invalid("tracked_witnesses must be an object keyed by pool"))?;
-    if pools.keys().any(|key| !SPEND_POOLS.contains(&key.as_str())) {
-        return Err(invalid(
-            "tracked_witnesses keys must be 'sapling', 'orchard', or 'ironwood'",
-        ));
-    }
-    let list = match pools.get(pool) {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(list) => list
-            .as_array()
-            .ok_or_else(|| invalid("each tracked_witnesses pool must be an array"))?,
-    };
-    let mut tracked = Vec::with_capacity(list.len());
-    for entry in list {
-        let id = entry
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("each tracked witness needs a string id"))?;
-        let witness = entry
-            .get("witness")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("each tracked witness needs a hex witness"))?;
-        if tracked.iter().any(|(existing, _)| existing == id) {
-            return Err(invalid("tracked witness ids must be unique within a pool"));
-        }
-        tracked.push((id.to_string(), witness.to_string()));
-    }
-    Ok(tracked)
-}
+type WitnessExport = (Vec<(usize, String)>, Option<String>);
 
 /// The roots of the complete subtrees of 2^16 leaves of a pool's tree, from
-/// the first, as a lightwalletd server reports them. A scan of no blocks
-/// checks them against its prior frontier, and with them completes a tracked
-/// witness that was advanced to the end of its note's subtree only.
+/// the first, as a lightwalletd server reports them.
 fn parse_subtree_roots(payload: &Value, pool: &str) -> Result<Option<Vec<[u8; 32]>>, ScannerError> {
     fn invalid(message: &str) -> ScannerError {
         ScannerError::new("invalid_subtree_roots", message)
@@ -617,26 +567,18 @@ fn parse_subtree_roots(payload: &Value, pool: &str) -> Result<Option<Vec<[u8; 32
     feature = "orchard-note-discovery",
     feature = "ironwood-note-discovery"
 ))]
-fn completion_error(error: witness_completion::CompletionError, frontier: &str) -> ScannerError {
-    use witness_completion::CompletionError;
+fn root_error(error: subtree_roots::RootError, frontier: &str) -> ScannerError {
+    use subtree_roots::RootError;
     match error {
-        CompletionError::MissingRoots { have, need } => ScannerError::new(
+        RootError::MissingRoots { have, need } => ScannerError::new(
             "invalid_subtree_roots",
             &format!(
                 "the tree of {frontier} has {need} complete subtrees and {have} roots were given"
             ),
         ),
-        CompletionError::RootMismatch => ScannerError::new(
+        RootError::RootMismatch => ScannerError::new(
             "subtree_root_mismatch",
             &format!("the subtree roots do not hash to the root of {frontier}"),
-        ),
-        CompletionError::ShardIncomplete => ScannerError::new(
-            "tracked_witness_mismatch",
-            "a tracked witness was not advanced to the end of its note's subtree",
-        ),
-        CompletionError::NotCompletable => ScannerError::new(
-            "tracked_witness_mismatch",
-            &format!("a tracked witness is not rooted at {frontier}"),
         ),
     }
 }
@@ -663,15 +605,6 @@ fn read_frontier<H: zcash_primitives::merkle_tree::HashSer, const DEPTH: u8>(
         ));
     }
     Ok(tree)
-}
-
-fn advanced_witnesses_json(advanced: Vec<(String, String)>) -> Value {
-    Value::Array(
-        advanced
-            .into_iter()
-            .map(|(id, witness)| json!({ "id": id, "witness": witness }))
-            .collect(),
-    )
 }
 
 fn scan_compact_blocks_json(
@@ -709,29 +642,20 @@ fn scan_compact_blocks_json(
              ironwood-note-discovery build feature",
         ));
     }
-    let tracked_sapling = parse_tracked_witnesses(&payload, "sapling")?;
-    let tracked_orchard = parse_tracked_witnesses(&payload, "orchard")?;
-    let tracked_ironwood = parse_tracked_witnesses(&payload, "ironwood")?;
+    if payload.get("tracked_witnesses").is_some() {
+        return Err(ScannerError::new(
+            "invalid_tracked_witnesses",
+            "a standalone scan only exports witnesses for its own notes",
+        ));
+    }
     let roots_sapling = parse_subtree_roots(&payload, "sapling")?;
     let roots_orchard = parse_subtree_roots(&payload, "orchard")?;
     let roots_ironwood = parse_subtree_roots(&payload, "ironwood")?;
-    if (!include_sapling_witnesses && !tracked_sapling.is_empty())
-        || (!include_orchard_witnesses
-            && !(tracked_orchard.is_empty() && tracked_ironwood.is_empty()))
-    {
-        return Err(ScannerError::new(
-            "invalid_tracked_witnesses",
-            "tracked witnesses of a pool need that pool's witness export",
-        ));
-    }
-    let mut advanced_witnesses = serde_json::Map::new();
     let blocks = payload
         .get("blocks")
         .and_then(Value::as_array)
         .ok_or_else(|| ScannerError::new("invalid_json", "payload must contain a blocks array"))?;
     if roots_sapling.is_some() || roots_orchard.is_some() || roots_ironwood.is_some() {
-        // A witness completed from subtree roots cannot be advanced, so the
-        // roots are for the tree the scan starts from, and it ends there.
         if !blocks.is_empty() {
             return Err(ScannerError::new(
                 "invalid_subtree_roots",
@@ -1070,23 +994,20 @@ fn scan_compact_blocks_json(
 
     #[cfg(feature = "sapling-spend-build")]
     let sapling_anchor = if include_sapling_witnesses {
-        let (witnesses, advanced, anchor) =
-            build_witnesses::<_, { sapling::NOTE_COMMITMENT_TREE_DEPTH }>(
-                payload
-                    .get("prior_sapling_frontier")
-                    .and_then(Value::as_str),
-                "prior_sapling_frontier",
-                &sapling_cmu_stream,
-                &discovered_sapling,
-                &tracked_sapling,
-                roots_sapling.as_deref(),
-            )?;
+        let (witnesses, anchor) = build_witnesses::<_, { sapling::NOTE_COMMITMENT_TREE_DEPTH }>(
+            payload
+                .get("prior_sapling_frontier")
+                .and_then(Value::as_str),
+            "prior_sapling_frontier",
+            &sapling_cmu_stream,
+            &discovered_sapling,
+            roots_sapling.as_deref(),
+        )?;
         for (idx, witness_hex) in witnesses {
             if let Some(obj) = notes[idx].as_object_mut() {
                 obj.insert("witness".to_string(), json!(witness_hex));
             }
         }
-        advanced_witnesses.insert("sapling".to_string(), advanced_witnesses_json(advanced));
         anchor.map_or(Value::Null, Value::from)
     } else {
         Value::Null
@@ -1100,32 +1021,27 @@ fn scan_compact_blocks_json(
     ))]
     let (orchard_anchor, ironwood_anchor) = if include_orchard_witnesses {
         let mut anchors = Vec::with_capacity(2);
-        for (pool, frontier_field, stream, discovered, tracked, roots) in [
+        for (frontier_field, stream, discovered, roots) in [
             (
-                "orchard",
                 "prior_orchard_frontier",
                 &orchard_cmx_stream,
                 &discovered_orchard,
-                &tracked_orchard,
                 &roots_orchard,
             ),
             (
-                "ironwood",
                 "prior_ironwood_frontier",
                 &ironwood_cmx_stream,
                 &discovered_ironwood,
-                &tracked_ironwood,
                 &roots_ironwood,
             ),
         ] {
             let prior = payload.get(frontier_field).and_then(Value::as_str);
-            let (witnesses, advanced, anchor) =
+            let (witnesses, anchor) =
                 build_witnesses::<_, { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 }>(
                     prior,
                     frontier_field,
                     stream,
                     discovered,
-                    tracked,
                     roots.as_deref(),
                 )?;
             for (idx, witness_hex) in witnesses {
@@ -1133,7 +1049,6 @@ fn scan_compact_blocks_json(
                     obj.insert("witness".to_string(), json!(witness_hex));
                 }
             }
-            advanced_witnesses.insert(pool.to_string(), advanced_witnesses_json(advanced));
             anchors.push(anchor.map_or(Value::Null, Value::from));
         }
         let ironwood = anchors.pop().expect("two anchors");
@@ -1162,7 +1077,6 @@ fn scan_compact_blocks_json(
         "sapling_anchor": sapling_anchor,
         "orchard_anchor": orchard_anchor,
         "ironwood_anchor": ironwood_anchor,
-        "advanced_witnesses": advanced_witnesses,
     }))
 }
 
@@ -1193,14 +1107,13 @@ fn build_witnesses<H, const DEPTH: u8>(
     frontier_field: &str,
     stream: &[(H, bool)],
     discovered: &[(u64, usize)],
-    carried: &[(String, String)],
     subtree_roots: Option<&[[u8; 32]]>,
 ) -> Result<WitnessExport, ScannerError>
 where
     H: incrementalmerkletree::Hashable + zcash_primitives::merkle_tree::HashSer + Copy + PartialEq,
 {
     use incrementalmerkletree::{frontier::CommitmentTree, witness::IncrementalWitness};
-    use zcash_primitives::merkle_tree::{read_incremental_witness, write_incremental_witness};
+    use zcash_primitives::merkle_tree::write_incremental_witness;
 
     fn witness_err() -> ScannerError {
         ScannerError::new(
@@ -1227,58 +1140,23 @@ where
         None => CommitmentTree::empty(),
     };
 
-    let shards = subtree_roots
-        .map(|roots| {
-            let roots = roots
-                .iter()
-                .map(|root| H::read(&root[..]))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| {
-                    ScannerError::new(
-                        "invalid_subtree_roots",
-                        "a subtree root is not a note commitment tree node",
-                    )
-                })?;
-            witness_completion::Shards::at_anchor(&tree, &roots, witness_completion::SHARD_HEIGHT)
-                .map_err(|error| completion_error(error, frontier_field))
-        })
-        .transpose()?;
-
-    // A witness from an earlier scan continues here only if that scan ended
-    // on the tree this one starts from, or on the end of its note's subtree
-    // when the roots of the subtrees after it are given.
-    let mut advancing: Vec<IncrementalWitness<H, DEPTH>> = Vec::with_capacity(carried.len());
-    for (_, witness_hex) in carried {
-        let mut witness: IncrementalWitness<H, DEPTH> = hex::decode(witness_hex.trim())
-            .ok()
-            .and_then(|bytes| read_incremental_witness(&bytes[..]).ok())
-            .ok_or_else(|| {
+    if let Some(roots) = subtree_roots {
+        let roots = roots
+            .iter()
+            .map(|root| H::read(&root[..]))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
                 ScannerError::new(
-                    "invalid_tracked_witnesses",
-                    "a tracked witness is not a valid note commitment witness",
+                    "invalid_subtree_roots",
+                    "a subtree root is not a note commitment tree node",
                 )
             })?;
-        if witness.root() != tree.root() {
-            witness = match &shards {
-                Some(shards) => shards
-                    .complete(&witness)
-                    .map_err(|error| completion_error(error, frontier_field))?,
-                None => {
-                    return Err(ScannerError::new(
-                        "tracked_witness_mismatch",
-                        &format!("a tracked witness is not rooted at {frontier_field}"),
-                    ))
-                }
-            };
-        }
-        advancing.push(witness);
+        subtree_roots::check(&tree, &roots, subtree_roots::SHARD_HEIGHT)
+            .map_err(|error| root_error(error, frontier_field))?;
     }
 
     let mut tracked = Vec::with_capacity(discovered.len());
     for &(leaf, marked) in stream {
-        for witness in advancing.iter_mut() {
-            IncrementalWitness::append(witness, leaf).map_err(|_| witness_err())?;
-        }
         for (_, witness) in tracked.iter_mut() {
             IncrementalWitness::append(witness, leaf).map_err(|_| witness_err())?;
         }
@@ -1320,13 +1198,7 @@ where
         write_incremental_witness(witness, &mut buf).map_err(|_| witness_err())?;
         out.push((*idx, hex::encode(buf)));
     }
-    let mut advanced = Vec::with_capacity(advancing.len());
-    for ((id, _), witness) in carried.iter().zip(&advancing) {
-        let mut buf = Vec::new();
-        write_incremental_witness(witness, &mut buf).map_err(|_| witness_err())?;
-        advanced.push((id.clone(), hex::encode(buf)));
-    }
-    Ok((out, advanced, anchor))
+    Ok((out, anchor))
 }
 
 fn compact_block_base64(block_value: &Value) -> Option<&str> {
@@ -3727,7 +3599,7 @@ mod sapling_build;
     feature = "orchard-note-discovery",
     feature = "ironwood-note-discovery"
 ))]
-mod witness_completion;
+mod subtree_roots;
 
 fn read_full_transaction(bytes: &[u8]) -> Result<Transaction, ()> {
     let mut cursor = std::io::Cursor::new(bytes);

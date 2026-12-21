@@ -251,7 +251,6 @@ class ZcashChainSync {
       saplingAnchor: result.saplingAnchor,
       orchardAnchor: result.orchardAnchor,
       ironwoodAnchor: result.ironwoodAnchor,
-      advancedWitnesses: result.advancedWitnesses,
     );
   }
 

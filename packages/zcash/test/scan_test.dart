@@ -466,40 +466,7 @@ void _spendObservationTests() {
       expect(watched.sapling, isEmpty);
     });
 
-    test('tracked witnesses travel in the envelope and come back advanced', () {
-      final block = CompactBlockScanInput(bytes: const [1, 2, 3], height: 1);
-      Map<String, Object?> envelope(ZcashTrackedWitnesses? tracked) =>
-          jsonDecode(
-                ScanInputEnvelope(
-                  includeSaplingWitnesses: true,
-                  trackedWitnesses: tracked,
-                  blocks: [block],
-                ).encode(),
-              )
-              as Map<String, Object?>;
-
-      expect(envelope(null).containsKey('tracked_witnesses'), isFalse);
-      expect(
-        envelope(ZcashTrackedWitnesses()).containsKey('tracked_witnesses'),
-        isFalse,
-      );
-      expect(
-        envelope(
-          ZcashTrackedWitnesses.forPool('sapling', {'a': '0a', 'b': '0b'}),
-        )['tracked_witnesses'],
-        {
-          'sapling': [
-            {'id': 'a', 'witness': '0a'},
-            {'id': 'b', 'witness': '0b'},
-          ],
-        },
-      );
-      expect(
-        () => ZcashTrackedWitnesses.forPool('sprout', const {}),
-        throwsArgumentError,
-      );
-
-      // The roots of the complete subtrees, for a scan of no blocks.
+    test('a scan of no blocks can verify complete subtree roots', () {
       final roots = jsonDecode(
         ScanInputEnvelope(
           includeSaplingWitnesses: true,
@@ -510,7 +477,12 @@ void _spendObservationTests() {
       expect(roots['subtree_roots'], {
         'sapling': ['ab' * 32],
       });
-      expect(envelope(null).containsKey('subtree_roots'), isFalse);
+      expect(
+        ScanInputEnvelope(
+          blocks: const [],
+        ).toJson().containsKey('subtree_roots'),
+        isFalse,
+      );
       expect(
         () => ZcashSubtreeRoots.forPool('sprout', const []),
         throwsArgumentError,
@@ -519,52 +491,6 @@ void _spendObservationTests() {
         () => ZcashSubtreeRoots.forPool('sapling', ['ab']),
         throwsArgumentError,
       );
-
-      Map<String, Object?> result(Object? advanced) => {
-        'scanned_blocks': 1,
-        'discovered_notes': 0,
-        'total_value': 0,
-        'notes': <Object?>[],
-        'advanced_witnesses': ?advanced,
-      };
-      expect(ZcashScanResult.fromJson(result(null)).advancedWitnesses, isNull);
-      final advanced = ZcashScanResult.fromJson(
-        result({
-          'sapling': <Object?>[],
-          'ironwood': [
-            {'id': 'a', 'witness': '1a'},
-          ],
-        }),
-      ).advancedWitnesses!;
-      expect(advanced.sapling, isEmpty);
-      expect(advanced.orchard, isEmpty);
-      expect(advanced.forPoolNamed('ironwood'), {'a': '1a'});
-      for (final malformed in <Object?>[
-        <Object?>[],
-        {'sapling': 'a'},
-        {
-          'sapling': [
-            {'id': 'a'},
-          ],
-        },
-        {
-          'sapling': [
-            {'id': 'a', 'witness': 'not hex'},
-          ],
-        },
-        {
-          'sapling': [
-            {'id': 'a', 'witness': '0a'},
-            {'id': 'a', 'witness': '0b'},
-          ],
-        },
-      ]) {
-        expect(
-          () => ZcashScanResult.fromJson(result(malformed)),
-          throwsStateError,
-          reason: '$malformed',
-        );
-      }
     });
 
     test('the envelope omits the field when nothing is watched', () {

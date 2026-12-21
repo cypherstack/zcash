@@ -1226,6 +1226,15 @@ fn scan_accepts_empty_block_list() {
 }
 
 #[test]
+fn a_standalone_scan_cannot_carry_a_previous_witness() {
+    let ufvk = test_ufvk().encode(&TestNetwork).unwrap();
+    let out = scan_json(&ufvk, "test", r#"{"blocks":[],"tracked_witnesses":{}}"#);
+    assert_eq!(out["category"], "invalid_tracked_witnesses");
+    let current = scan_json(&ufvk, "test", r#"{"blocks":[]}"#);
+    assert!(current.get("advanced_witnesses").is_none());
+}
+
+#[test]
 fn scan_reports_no_matching_notes() {
     let scan_ufvk = test_ufvk().encode(&TestNetwork).unwrap();
     let mut other_seed = TEST_SEED;
@@ -1683,11 +1692,9 @@ fn scan_rejects_malformed_prior_frontier() {
     }
 }
 
-/// A range scanned in two pieces, with the witnesses of the first piece
-/// handed to the second, ends on the witnesses of one scan of the range.
 #[cfg(feature = "sapling-spend-build")]
 #[test]
-fn scan_advances_tracked_sapling_witnesses_across_chunks() {
+fn scan_from_a_sapling_frontier_matches_the_whole_range() {
     use sapling::{CommitmentTree, Node};
     use zcash_primitives::merkle_tree::write_commitment_tree;
 
@@ -1737,12 +1744,6 @@ fn scan_advances_tracked_sapling_witnesses_across_chunks() {
         .iter()
         .find(|note| note["height"] == 1)
         .expect("the note of block 1");
-    // A scan that tracks nothing advances nothing.
-    assert_eq!(
-        whole["advanced_witnesses"]["sapling"],
-        serde_json::json!([])
-    );
-
     let first = scan_json(
         &ufvk_str,
         "test",
@@ -1768,60 +1769,31 @@ fn scan_advances_tracked_sapling_witnesses_across_chunks() {
     }
     let mut frontier_bytes = Vec::new();
     write_commitment_tree(&frontier, &mut frontier_bytes).expect("serialize frontier");
-    let rest = |tracked: Value, frontier: Option<String>, include: bool| {
-        let mut payload = serde_json::json!({
-            "include_sapling_witnesses": include,
-            "tracked_witnesses": tracked,
+    let second = scan_json(
+        &ufvk_str,
+        "test",
+        &serde_json::json!({
+            "include_sapling_witnesses": true,
+            "prior_sapling_frontier": hex::encode(&frontier_bytes),
             "blocks": [entry(1), entry(2)]
-        });
-        if let Some(frontier) = frontier {
-            payload["prior_sapling_frontier"] = Value::from(frontier);
-        }
-        scan_json(&ufvk_str, "test", &payload.to_string())
-    };
-    let tracked =
-        serde_json::json!({"sapling": [{"id": "the first note", "witness": early_witness}]});
-
-    let second = rest(tracked.clone(), Some(hex::encode(&frontier_bytes)), true);
+        })
+        .to_string(),
+    );
     assert!(second.get("error").is_none(), "unexpected error: {second}");
     assert_eq!(second["sapling_anchor"], whole["sapling_anchor"]);
-    assert_eq!(
-        second["advanced_witnesses"]["sapling"],
-        serde_json::json!([{"id": "the first note", "witness": first_note["witness"]}]),
-    );
-
-    // The witness continues only from the tree it ended on.
-    let elsewhere = rest(tracked.clone(), None, true);
-    assert_eq!(elsewhere["category"], "tracked_witness_mismatch");
-    // It needs the pool's witness export.
-    let unexported = rest(tracked, Some(hex::encode(&frontier_bytes)), false);
-    assert_eq!(unexported["category"], "invalid_tracked_witnesses");
-    for malformed in [
-        serde_json::json!([]),
-        serde_json::json!({"sprout": []}),
-        serde_json::json!({"sapling": [{"id": "a"}]}),
-        serde_json::json!({"sapling": [{"id": "a", "witness": "zz"}]}),
-        serde_json::json!({"sapling": [
-            {"id": "a", "witness": early_witness},
-            {"id": "a", "witness": early_witness}
-        ]}),
-    ] {
-        let out = rest(malformed.clone(), Some(hex::encode(&frontier_bytes)), true);
-        assert_eq!(
-            out["category"], "invalid_tracked_witnesses",
-            "{malformed} gave {out}"
-        );
+    assert_eq!(second["notes"].as_array().unwrap().len(), 2);
+    for i in 0..2 {
+        let witness = second["notes"][i]["witness"].as_str().unwrap();
+        assert_eq!(witness, whole["notes"][i + 1]["witness"]);
     }
 }
 
-/// As for Sapling, for the Orchard and Ironwood trees, which a scan walks
-/// separately.
 #[cfg(all(
     feature = "ironwood-note-discovery",
     feature = "orchard-note-discovery"
 ))]
 #[test]
-fn scan_advances_tracked_orchard_family_witnesses_across_chunks() {
+fn scan_from_orchard_and_ironwood_frontiers_matches_the_whole_range() {
     use orchard::tree::MerkleHashOrchard;
     use zcash_primitives::merkle_tree::{read_commitment_tree, write_commitment_tree};
 
@@ -1905,13 +1877,13 @@ fn scan_advances_tracked_orchard_family_witnesses_across_chunks() {
         .to_string(),
     );
     assert!(first.get("error").is_none(), "unexpected error: {first}");
-    let witness_of = |scan: &Value, pool: &str| {
+    let witness_of = |scan: &Value, pool: &str, height: u64| {
         scan["notes"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|note| note["pool"] == pool && note["height"] == 1)
-            .unwrap_or_else(|| panic!("the {pool} note of block 1"))["witness"]
+            .find(|note| note["pool"] == pool && note["height"] == height)
+            .unwrap_or_else(|| panic!("the {pool} note of block {height}"))["witness"]
             .as_str()
             .expect("witness")
             .to_string()
@@ -1924,10 +1896,6 @@ fn scan_advances_tracked_orchard_family_witnesses_across_chunks() {
             "include_orchard_witnesses": true,
             "prior_orchard_frontier": frontier_after_first(false),
             "prior_ironwood_frontier": frontier_after_first(true),
-            "tracked_witnesses": {
-                "orchard": [{"id": "o", "witness": witness_of(&first, "orchard")}],
-                "ironwood": [{"id": "i", "witness": witness_of(&first, "ironwood")}]
-            },
             "blocks": [entry(1), entry(2)]
         })
         .to_string(),
@@ -1935,34 +1903,18 @@ fn scan_advances_tracked_orchard_family_witnesses_across_chunks() {
     assert!(second.get("error").is_none(), "unexpected error: {second}");
     assert_eq!(second["orchard_anchor"], whole["orchard_anchor"]);
     assert_eq!(second["ironwood_anchor"], whole["ironwood_anchor"]);
-    assert_eq!(
-        second["advanced_witnesses"],
-        serde_json::json!({
-            "orchard": [{"id": "o", "witness": witness_of(&whole, "orchard")}],
-            "ironwood": [{"id": "i", "witness": witness_of(&whole, "ironwood")}]
-        }),
-    );
+    for pool in ["orchard", "ironwood"] {
+        for height in [2, 3] {
+            assert_eq!(
+                witness_of(&second, pool, height),
+                witness_of(&whole, pool, height)
+            );
+        }
+    }
     assert_ne!(
-        witness_of(&first, "ironwood"),
-        witness_of(&whole, "ironwood")
+        witness_of(&first, "ironwood", 1),
+        witness_of(&whole, "ironwood", 1)
     );
-
-    // An Ironwood witness does not continue from the Orchard tree.
-    let crossed = scan_json(
-        &ufvk_str,
-        "test",
-        &serde_json::json!({
-            "include_orchard_witnesses": true,
-            "prior_orchard_frontier": frontier_after_first(false),
-            "prior_ironwood_frontier": frontier_after_first(true),
-            "tracked_witnesses": {
-                "orchard": [{"id": "i", "witness": witness_of(&first, "ironwood")}]
-            },
-            "blocks": [entry(1), entry(2)]
-        })
-        .to_string(),
-    );
-    assert_eq!(crossed["category"], "tracked_witness_mismatch");
 }
 
 #[cfg(feature = "sapling-spend-build")]
@@ -2817,20 +2769,14 @@ fn scan_reads_a_regtest_chain_under_regtest_parameters() {
     );
 }
 
-/// A witness that ends on the last leaf of its note's subtree is completed
-/// from the roots of the subtrees after it, in a scan of no blocks that
-/// starts from the tree at the anchor.
 #[test]
 #[cfg(all(feature = "sapling-spend-build", feature = "ironwood-note-discovery"))]
-fn scan_completes_tracked_witnesses_from_subtree_roots() {
+fn scan_checks_subtree_roots_against_the_supplied_frontier() {
     use incrementalmerkletree::{
         frontier::{CommitmentTree, PathFiller},
-        witness::IncrementalWitness,
         Hashable,
     };
-    use zcash_primitives::merkle_tree::{
-        read_incremental_witness, write_commitment_tree, write_incremental_witness, HashSer,
-    };
+    use zcash_primitives::merkle_tree::{write_commitment_tree, HashSer};
 
     const DEPTH: u8 = 32;
 
@@ -2838,7 +2784,7 @@ fn scan_completes_tracked_witnesses_from_subtree_roots() {
     /// both made of the nodes `node` gives, with the root of that subtree.
     fn fixture<H: Hashable + HashSer + Clone + PartialEq>(
         node: impl Fn(u8) -> H,
-    ) -> (String, String, String, H) {
+    ) -> (String, String, H) {
         let last_of_subtree = CommitmentTree::<H, DEPTH>::from_parts(
             Some(node(1)),
             Some(node(2)),
@@ -2853,25 +2799,15 @@ fn scan_completes_tracked_witnesses_from_subtree_roots() {
         let anchor = CommitmentTree::<H, DEPTH>::from_parts(Some(node(41)), None, parents).unwrap();
         assert_eq!(anchor.size(), (1 << 16) + 3);
 
-        let witness = IncrementalWitness::from_tree(last_of_subtree).unwrap();
-        let mut witness_bytes = Vec::new();
-        write_incremental_witness(&witness, &mut witness_bytes).unwrap();
         let mut anchor_bytes = Vec::new();
         write_commitment_tree(&anchor, &mut anchor_bytes).unwrap();
         let mut root_bytes = Vec::new();
         subtree_root.write(&mut root_bytes).unwrap();
         (
-            hex::encode(witness_bytes),
             hex::encode(anchor_bytes),
             hex::encode(root_bytes),
             anchor.root(),
         )
-    }
-
-    fn root_of<H: Hashable + HashSer + Clone>(witness_hex: &str) -> H {
-        let bytes = hex::decode(witness_hex).unwrap();
-        let witness: IncrementalWitness<H, DEPTH> = read_incremental_witness(&bytes[..]).unwrap();
-        witness.root()
     }
 
     let sapling_node = |i: u8| {
@@ -2887,8 +2823,8 @@ fn scan_completes_tracked_witnesses_from_subtree_roots() {
         )
         .unwrap()
     };
-    let (sapling_witness, sapling_anchor, sapling_root, sapling_tree_root) = fixture(sapling_node);
-    let (orchard_witness, orchard_anchor, orchard_root, orchard_tree_root) = fixture(orchard_node);
+    let (sapling_anchor, sapling_root, sapling_tree_root) = fixture(sapling_node);
+    let (orchard_anchor, orchard_root, orchard_tree_root) = fixture(orchard_node);
 
     let ufvk = test_ufvk().encode(&TestNetwork).unwrap();
     let scan = |extra: Value| {
@@ -2897,10 +2833,6 @@ fn scan_completes_tracked_witnesses_from_subtree_roots() {
             "include_orchard_witnesses": true,
             "prior_sapling_frontier": sapling_anchor,
             "prior_ironwood_frontier": orchard_anchor,
-            "tracked_witnesses": {
-                "sapling": [{"id": "a", "witness": sapling_witness}],
-                "ironwood": [{"id": "b", "witness": orchard_witness}],
-            },
             "blocks": [],
         });
         for (key, value) in extra.as_object().unwrap() {
@@ -2909,25 +2841,13 @@ fn scan_completes_tracked_witnesses_from_subtree_roots() {
         scan_json(&ufvk, "test", &payload.to_string())
     };
 
-    // Without the roots the witnesses are not of the tree at the anchor.
-    let refused = scan(serde_json::json!({}));
-    assert_eq!(refused["category"], "tracked_witness_mismatch", "{refused}");
-
     let out = scan(serde_json::json!({
         "subtree_roots": {"sapling": [sapling_root], "ironwood": [orchard_root]},
     }));
     assert!(out.get("error").is_none(), "unexpected error: {out}");
-    let completed = &out["advanced_witnesses"];
-    assert_eq!(completed["sapling"][0]["id"], "a");
-    assert_eq!(completed["ironwood"][0]["id"], "b");
-    assert!(
-        root_of::<sapling::Node>(completed["sapling"][0]["witness"].as_str().unwrap())
-            == sapling_tree_root
-    );
-    assert!(
-        root_of::<orchard::tree::MerkleHashOrchard>(
-            completed["ironwood"][0]["witness"].as_str().unwrap()
-        ) == orchard_tree_root
+    assert_eq!(
+        out["ironwood_anchor"],
+        hex::encode(orchard_tree_root.to_bytes())
     );
     assert_eq!(
         out["sapling_anchor"],
@@ -2949,7 +2869,6 @@ fn scan_completes_tracked_witnesses_from_subtree_roots() {
     );
     let unexported = scan(serde_json::json!({
         "include_sapling_witnesses": false,
-        "tracked_witnesses": {},
         "subtree_roots": {"sapling": [sapling_root]},
     }));
     assert_eq!(
