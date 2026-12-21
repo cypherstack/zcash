@@ -83,11 +83,18 @@ fn string<'a>(req: &'a Value, name: &str) -> ResultOf<&'a str> {
 
 fn database_path(req: &Value) -> ResultOf<std::path::PathBuf> {
     let path = Path::new(string(req, "path")?);
-    // Apple APIs can return /var/... even though /var is a system alias.
-    // Resolve only the known root alias. The wallet directory, database
-    // and every intervening component still have to pass the no-link checks.
-    #[cfg(target_vendor = "apple")]
-    for (alias, physical) in [("/var", "/private/var"), ("/tmp", "/private/tmp")] {
+    // Platform APIs can return a system alias, including Android's primary
+    // user directory. Check its precise destination. Every remaining path
+    // component still has to pass the no-link checks.
+    #[cfg(any(target_vendor = "apple", target_os = "android"))]
+    for (alias, physical) in [
+        #[cfg(target_vendor = "apple")]
+        ("/var", "/private/var"),
+        #[cfg(target_vendor = "apple")]
+        ("/tmp", "/private/tmp"),
+        #[cfg(target_os = "android")]
+        ("/data/user/0", "/data/data"),
+    ] {
         if let Ok(suffix) = path.strip_prefix(alias) {
             if fs::canonicalize(alias).is_ok_and(|p| p == Path::new(physical)) {
                 return Ok(Path::new(physical).join(suffix));
