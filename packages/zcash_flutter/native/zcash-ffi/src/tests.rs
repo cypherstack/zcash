@@ -122,6 +122,22 @@ fn capabilities_report_compiled_native_feature_statuses() {
     let capabilities = v["capabilities"].as_object().unwrap();
     assert_eq!(capabilities["unified_address_derivation"], "supported");
     assert_eq!(capabilities["transparent_address_derivation"], "supported");
+    let any_builder = [
+        TRANSPARENT_TX_BUILD_STATUS,
+        SAPLING_TX_BUILD_STATUS,
+        ORCHARD_TX_BUILD_STATUS,
+        IRONWOOD_TX_BUILD_STATUS,
+    ]
+    .iter()
+    .any(|&status| status != "unsupported");
+    assert_eq!(
+        capabilities["transparent_input_derivation"],
+        if any_builder {
+            "supported"
+        } else {
+            "unsupported"
+        }
+    );
     assert_eq!(capabilities["sapling_scan"], "supported");
     assert_eq!(capabilities["equihash_solver"], "supported");
     assert_eq!(capabilities["orchard_receiver_exposure"], "exposed");

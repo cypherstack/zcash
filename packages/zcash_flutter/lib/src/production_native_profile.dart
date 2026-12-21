@@ -35,6 +35,7 @@ const productionWalletNativeFeatureProfile = ZcashNativeFeatureProfile(
     NativeCapability.orchardNoteDiscovery,
     NativeCapability.orchardTransactionBuild,
     NativeCapability.transparentTransactionBuild,
+    NativeCapability.transparentInputDerivation,
     NativeCapability.saplingTransactionBuild,
     NativeCapability.ironwoodNoteDiscovery,
     NativeCapability.ironwoodTransactionBuild,

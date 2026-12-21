@@ -36,6 +36,7 @@ void main() {
   });
 
   for (final key in [
+    'transparent_input_derivation',
     'zip318_scheduling',
     'zip318_engine',
     'transaction_rules',

@@ -36,6 +36,10 @@ enum NativeCapability {
   orchardCompactBlockParsing('orchard_compact_block_parsing'),
   orchardNoteDiscovery('orchard_note_discovery'),
   transparentTransactionBuild('transparent_transaction_build'),
+
+  /// Builders derive transparent input keys from the account and receiver
+  /// path and check the previous output script before signing.
+  transparentInputDerivation('transparent_input_derivation'),
   saplingTransactionBuild('sapling_transaction_build'),
 
   /// ZIP 258: permanently off after NU6.3; only creates pre-activation
@@ -269,6 +273,7 @@ class NativeCapabilitySnapshot {
     NativeCapability.orchardCompactBlockParsing: CapabilityStatus.parsedOnly,
     NativeCapability.orchardNoteDiscovery: CapabilityStatus.unsupported,
     NativeCapability.transparentTransactionBuild: CapabilityStatus.unsupported,
+    NativeCapability.transparentInputDerivation: CapabilityStatus.supported,
     NativeCapability.saplingTransactionBuild: CapabilityStatus.unsupported,
     NativeCapability.orchardTransactionBuild: CapabilityStatus.unsupported,
     NativeCapability.ironwoodNoteDiscovery: CapabilityStatus.supported,

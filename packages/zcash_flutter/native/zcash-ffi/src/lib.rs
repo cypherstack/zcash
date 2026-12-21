@@ -61,6 +61,7 @@ pub extern "C" fn zcash_ffi_capabilities() -> *mut c_char {
                 "orchard_compact_block_parsing": "parsedOnly",
                 "orchard_note_discovery": ORCHARD_NOTE_DISCOVERY_STATUS,
                 "transparent_transaction_build": TRANSPARENT_TX_BUILD_STATUS,
+                "transparent_input_derivation": TRANSPARENT_INPUT_DERIVATION_STATUS,
                 "sapling_transaction_build": SAPLING_TX_BUILD_STATUS,
                 "orchard_transaction_build": ORCHARD_TX_BUILD_STATUS,
                 "ironwood_note_discovery": IRONWOOD_NOTE_DISCOVERY_STATUS,
@@ -88,6 +89,17 @@ const IRONWOOD_TX_BUILD_STATUS: &str = "supported";
 const SAPLING_TX_BUILD_STATUS: &str = "unsupported";
 #[cfg(feature = "sapling-spend-build")]
 const SAPLING_TX_BUILD_STATUS: &str = "experimental";
+
+const TRANSPARENT_INPUT_DERIVATION_STATUS: &str = if cfg!(any(
+    feature = "transparent-tx-build",
+    feature = "orchard-tx-build",
+    feature = "ironwood-tx-build",
+    feature = "sapling-spend-build"
+)) {
+    "supported"
+} else {
+    "unsupported"
+};
 
 #[cfg(not(feature = "transparent-tx-build"))]
 const TRANSPARENT_TX_BUILD_STATUS: &str = "unsupported";
