@@ -1,0 +1,800 @@
+//! A native handle owns one encrypted wallet and its exclusive writer lease.
+//! Closing the handle revokes access and waits for any active call to finish.
+mod selection;
+use crate::wallet_recovery::{Delivery, Recovery};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use prost::Message;
+use rand_core::TryRng;
+use rusqlite::{ffi, Connection, OpenFlags};
+use schemerz_rusqlite::RusqliteMigration;
+pub(crate) use selection::verify_selection;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+};
+use std::{collections::HashSet, fs, path::Path};
+use uuid::Uuid;
+use zcash_client_backend::{
+    data_api::chain::{self, BlockSource},
+    proto::compact_formats::CompactBlock,
+};
+use zcash_client_backend::{
+    data_api::{Account, AccountBirthday, AccountPurpose, WalletRead, WalletWrite},
+    proto::service::TreeState,
+};
+use zcash_client_sqlite::{error::SqliteClientError, AccountUuid};
+use zcash_client_sqlite::{
+    util::SystemClock,
+    wallet::init::{WalletMigrationError, WalletMigrator},
+    WalletDb,
+};
+use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::consensus::NetworkUpgrade;
+use zcash_protocol::consensus::{MainNetwork, NetworkType, Parameters, TestNetwork};
+
+struct WalletIdentity;
+
+impl schemerz::Migration<Uuid> for WalletIdentity {
+    fn id(&self) -> Uuid {
+        Uuid::from_u128(0x63deee57_0b23_41b7_8937_f2f8dd811312)
+    }
+    fn dependencies(&self) -> HashSet<Uuid> {
+        HashSet::new()
+    }
+    fn description(&self) -> &'static str {
+        "Bind this wallet to the app instance and network."
+    }
+}
+
+impl RusqliteMigration for WalletIdentity {
+    type Error = WalletMigrationError;
+    fn up(&self, tx: &rusqlite::Transaction) -> Result<(), Self::Error> {
+        tx.execute_batch(
+            "CREATE TABLE ext_stack_identity(
+             id INTEGER PRIMARY KEY CHECK(id = 1),
+             wallet TEXT NOT NULL, network TEXT NOT NULL, format INTEGER NOT NULL,
+             fingerprint TEXT NOT NULL, activation INTEGER, birthday BLOB
+        );
+        CREATE TABLE ext_stack_data(
+            kind TEXT PRIMARY KEY NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 0,
+            value TEXT
+        );
+        INSERT INTO ext_stack_data (kind) VALUES ('pending'), ('projection')",
+        )?;
+        tx.execute_batch(crate::wallet_recovery::WALLET_RECOVERY_SCHEMA)?;
+        Ok(())
+    }
+}
+
+// Errors from SQL, the file system and key decoding can contain wallet data.
+#[derive(Debug)]
+pub struct Unavailable;
+type ResultOf<T> = Result<T, Unavailable>;
+
+fn string<'a>(req: &'a Value, name: &str) -> ResultOf<&'a str> {
+    req[name]
+        .as_str()
+        .filter(|v| !v.is_empty() && !v.contains('\0'))
+        .ok_or(Unavailable)
+}
+
+fn lease(path: &Path) -> ResultOf<fs::File> {
+    let parent = path.parent().ok_or(Unavailable)?;
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || !parent
+            .ancestors()
+            .all(|d| d.symlink_metadata().is_ok_and(|m| m.is_dir()))
+    {
+        return Err(Unavailable);
+    }
+    let lock_path = path.as_os_str().to_str().ok_or(Unavailable)?.to_owned() + ".lock";
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    if Path::new(&lock_path).is_symlink() {
+        return Err(Unavailable);
+    }
+    let lock = options.open(&lock_path).map_err(|_| Unavailable)?;
+    lock.try_lock().map_err(|_| Unavailable)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = lock.metadata().map_err(|_| Unavailable)?;
+        let current = fs::symlink_metadata(&lock_path).map_err(|_| Unavailable)?;
+        if !m.is_file() || m.nlink() != 1 || (m.dev(), m.ino()) != (current.dev(), current.ino()) {
+            return Err(Unavailable);
+        }
+    }
+    Ok(lock)
+}
+
+// Deletion is also used after an interrupted creation when no key exists.
+fn delete(req: &Value) -> ResultOf<Value> {
+    let path = Path::new(string(req, "path")?);
+    let wallet = string(req, "wallet")?;
+    let parent = path.parent().ok_or(Unavailable)?;
+    if wallet.contains(['/', '\\', ':'])
+        || matches!(wallet, "." | "..")
+        || path.file_name().and_then(|s| s.to_str()) != Some(&format!("{wallet}.db"))
+        || parent.file_name().and_then(|s| s.to_str()) != Some("zcash")
+    {
+        return Err(Unavailable);
+    }
+    let _guard = lease(path)?;
+    let mut files = Vec::new();
+    for suffix in ["-wal", "-shm", "-journal", "", ".lock"] {
+        let mut p = path.as_os_str().to_owned();
+        p.push(suffix);
+        match fs::symlink_metadata(&p) {
+            Ok(m) if m.is_file() => files.push(p),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err(Unavailable),
+        }
+    }
+    for file in files {
+        fs::remove_file(file).map_err(|_| Unavailable)?;
+    }
+    Ok(json!({}))
+}
+
+fn open(path: &Path, key: &[u8; 32], create: bool) -> ResultOf<Connection> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        match fs::symlink_metadata(sidecar) {
+            Ok(m) if !create && m.is_file() => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err(Unavailable),
+        }
+    }
+    if create {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(path).map_err(|_| Unavailable)?;
+    } else if !path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() > 0)
+    {
+        return Err(Unavailable);
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| Unavailable)?;
+    // sqlite3_key copies the 32 bytes synchronously. No key goes into SQL text.
+    if unsafe { ffi::sqlite3_key(conn.handle(), key.as_ptr().cast(), 32) } != ffi::SQLITE_OK {
+        return Err(Unavailable);
+    }
+    let version: String = conn
+        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .map_err(|_| Unavailable)?;
+    if version.is_empty() {
+        return Err(Unavailable);
+    }
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+        .map_err(|_| Unavailable)?;
+    conn.execute_batch(
+        "PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;",
+    )
+    .map_err(|_| Unavailable)?;
+    rusqlite::vtab::array::load_module(&conn).map_err(|_| Unavailable)?;
+    Ok(conn)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct WalletNetwork {
+    kind: NetworkType,
+    activation: Option<u32>,
+}
+
+impl Parameters for WalletNetwork {
+    fn network_type(&self) -> NetworkType {
+        self.kind
+    }
+    fn activation_height(&self, nu: NetworkUpgrade) -> Option<BlockHeight> {
+        match self.kind {
+            NetworkType::Main => MainNetwork.activation_height(nu),
+            NetworkType::Test => TestNetwork.activation_height(nu),
+            NetworkType::Regtest => {
+                crate::staged_regtest::params(self.activation).activation_height(nu)
+            }
+        }
+    }
+}
+
+struct Wallet {
+    conn: Connection,
+    opened: fs::Metadata,
+    params: WalletNetwork,
+    account: Option<AccountUuid>,
+    delivery: Option<Delivery>,
+    // Drop this last, after SQLite closes the database and any hot journal.
+    _lease: fs::File,
+}
+
+type Session = Arc<Mutex<Option<Wallet>>>;
+static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> = LazyLock::new(Mutex::default);
+
+fn session(handle: &str) -> ResultOf<Session> {
+    SESSIONS
+        .lock()
+        .map_err(|_| Unavailable)?
+        .get(handle)
+        .cloned()
+        .ok_or(Unavailable)
+}
+
+pub(crate) fn with_wallet<T>(
+    handle: &str,
+    f: impl FnOnce(&mut Connection, WalletNetwork, AccountUuid, &mut Option<Delivery>) -> ResultOf<T>,
+) -> ResultOf<T> {
+    let session = session(handle)?;
+    let mut guard = session.lock().map_err(|_| Unavailable)?;
+    let wallet = guard.as_mut().ok_or(Unavailable)?;
+    wallet.check_file()?;
+    f(
+        &mut wallet.conn,
+        wallet.params,
+        wallet.account.ok_or(Unavailable)?,
+        &mut wallet.delivery,
+    )
+}
+
+impl Wallet {
+    // An exclusive SQLite connection may answer from its cache after file
+    // replacement or truncation. Such a wallet must not authorize a spend.
+    fn check_file(&self) -> ResultOf<()> {
+        let path = self.conn.path().ok_or(Unavailable)?;
+        let current = fs::symlink_metadata(path).map_err(|_| Unavailable)?;
+        if !current.is_file() || current.len() < 4096 {
+            return Err(Unavailable);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if current.nlink() != 1
+                || (current.dev(), current.ino()) != (self.opened.dev(), self.opened.ino())
+            {
+                return Err(Unavailable);
+            }
+        }
+        #[cfg(not(unix))]
+        if self.opened.created().ok() != current.created().ok() {
+            return Err(Unavailable);
+        }
+        Ok(())
+    }
+    fn db(
+        &mut self,
+    ) -> WalletDb<
+        &mut Connection,
+        WalletNetwork,
+        SystemClock,
+        rand_core::UnwrapErr<rand::rngs::SysRng>,
+    > {
+        WalletDb::from_connection(
+            &mut self.conn,
+            self.params,
+            SystemClock,
+            rand_core::UnwrapErr(rand::rngs::SysRng),
+        )
+    }
+
+    fn connect(req: &Value, key: &[u8; 32], create: bool) -> ResultOf<Self> {
+        let path = Path::new(string(req, "path")?);
+        let wallet = string(req, "wallet")?;
+        let network = string(req, "network")?;
+        let fingerprint = string(req, "fingerprint")?;
+        let kind = crate::parse_network_type_label(network).ok_or(Unavailable)?;
+        let activation =
+            crate::staged_regtest::read_activation_height(req, kind).map_err(|_| Unavailable)?;
+        let lease = lease(path)?;
+        #[cfg(target_vendor = "apple")]
+        crate::backup::exclude_directory(path.parent().ok_or(Unavailable)?)?;
+        let mut instance = Self {
+            conn: open(path, key, create)?,
+            opened: fs::symlink_metadata(path).map_err(|_| Unavailable)?,
+            params: WalletNetwork { kind, activation },
+            account: None,
+            delivery: None,
+            _lease: lease,
+        };
+        if create {
+            WalletMigrator::new()
+                .with_external_migrations(vec![Box::new(WalletIdentity)])
+                .init_or_migrate(&mut instance.db())
+                .map_err(|_| Unavailable)?;
+            instance.conn.execute(
+                "INSERT INTO ext_stack_identity VALUES(1,?,?,1,?,?,NULL)",
+                (wallet, network, fingerprint, activation),
+            )?;
+        }
+        let birthday:Option<Vec<u8>>=instance.conn.query_row(
+            "SELECT birthday FROM ext_stack_identity WHERE id=1 AND wallet=? AND network=? AND format=1 AND fingerprint=? AND activation IS ?",
+            (wallet,network,fingerprint,activation), |r|r.get(0))?;
+        match (instance.db().get_account_ids()?.as_slice(), birthday) {
+            ([], None) => (),
+            ([id], Some(encoded)) => {
+                let prior = TreeState::decode(&*encoded).map_err(|_| Unavailable)?;
+                let account = instance.db().get_account(*id)?.ok_or(Unavailable)?;
+                // The bridge uses TestNetwork UFVK strings for private regtest.
+                let key = account.ufvk().ok_or(Unavailable)?;
+                let ufvk = match kind {
+                    NetworkType::Regtest => key.encode(&TestNetwork),
+                    _ => key.encode(&instance.params),
+                }
+                .map_err(|_| Unavailable)?;
+                instance.verify_ufvk(&ufvk)?;
+                if u64::from(u32::from(instance.db().get_account_birthday(*id)?))
+                    != prior.height + 1
+                {
+                    return Err(Unavailable);
+                }
+                Recovery::open(&mut instance.conn, instance.params, *id)
+                    .map_err(|_| Unavailable)?;
+                instance.account = Some(*id);
+            }
+            _ => return Err(Unavailable),
+        }
+        instance.check_file()?;
+        Ok(instance)
+    }
+
+    fn verify_ufvk(&self, ufvk: &str) -> ResultOf<()> {
+        let network = crate::network_type_label(self.params.kind);
+        let digest = Sha256::digest(format!(
+            "zcash-account-fingerprint-v1\0{network}\0{}\0{ufvk}",
+            0
+        ));
+        self.conn.query_row(
+            "SELECT 1 FROM ext_stack_identity WHERE fingerprint=?",
+            [hex::encode(digest)],
+            |_| Ok(()),
+        )?;
+        Ok(())
+    }
+
+    fn initialize(&mut self, req: &Value) -> ResultOf<Value> {
+        let encoded = string(req, "ufvk")?;
+        self.verify_ufvk(encoded)?;
+        let ufvk = crate::ufvk_for_network_type(encoded, self.params.kind).ok_or(Unavailable)?;
+        let prior = tree_state(
+            &req["birthday"],
+            crate::network_type_label(self.params.kind),
+        )?;
+        let bytes = prior.encode_to_vec();
+        let birthday = AccountBirthday::from_treestate(prior, None).map_err(|_| Unavailable)?;
+        let existing = self.account;
+        let (id, revision) =
+            self.db()
+                .transactionally_with_extension(|db, ext| -> ResultOf<_> {
+                    if let Some(id) = existing {
+                        ext.query_row(
+                            "SELECT 1 FROM ext_stack_identity WHERE birthday=?",
+                            [&bytes],
+                            |_| Ok(()),
+                        )?;
+                        return Ok((id, update_projection(ext, req)?));
+                    }
+                    let imported = db.import_account_ufvk(
+                        "Stack",
+                        &ufvk,
+                        &birthday,
+                        AccountPurpose::Spending { derivation: None },
+                        None,
+                    )?;
+                    if ext.execute(
+                        "UPDATE ext_stack_identity SET birthday=? WHERE birthday IS NULL",
+                        [&bytes],
+                    )? != 1
+                    {
+                        return Err(Unavailable);
+                    }
+                    Ok((imported.id(), update_projection(ext, req)?))
+                })?;
+        self.account = Some(id);
+        let mut info = self.info()?;
+        info["revision"] = json!(revision);
+        Ok(info)
+    }
+
+    fn prior(&self) -> ResultOf<TreeState> {
+        let encoded: Vec<u8> = self.conn.query_row(
+            "SELECT birthday FROM ext_stack_identity WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        TreeState::decode(&*encoded).map_err(|_| Unavailable)
+    }
+
+    fn scan(&mut self, req: &Value) -> ResultOf<Value> {
+        self.account.ok_or(Unavailable)?;
+        let params = self.params;
+        let prior = tree_state(&req["prior"], crate::network_type_label(params.kind))?;
+        let anchor = prior.to_chain_state().map_err(|_| Unavailable)?;
+        match self.db().block_fully_scanned()? {
+            None if prior == self.prior()? => (),
+            Some(block)
+                if block.block_height() == anchor.block_height()
+                    && block.block_hash() == anchor.block_hash() =>
+            {
+                ()
+            }
+            _ => return Err(Unavailable),
+        }
+        let blocks = Batch::read(&req["blocks"], &anchor)?;
+        let end = blocks.0.last().ok_or(Unavailable)?.height();
+        let revision = self
+            .db()
+            .transactionally_with_extension(|db, ext| -> ResultOf<_> {
+                db.update_chain_tip(end)?;
+                chain::scan_cached_blocks(
+                    &params,
+                    &blocks,
+                    db,
+                    anchor.block_height() + 1,
+                    &anchor,
+                    blocks.0.len(),
+                )
+                .map_err(|_| Unavailable)?;
+                if db
+                    .block_fully_scanned()?
+                    .is_none_or(|b| b.block_height() != end)
+                {
+                    return Err(Unavailable);
+                }
+                update_projection(ext, req)
+            })?;
+        Ok(json!({"revision":revision,"scanned":u32::from(end)}))
+    }
+
+    fn rewind(&mut self, req: &Value) -> ResultOf<Value> {
+        let target = match req.get("height") {
+            Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or(Unavailable)?,
+            ),
+            None => return Err(Unavailable),
+        };
+        let birthday = self.account.map(|_| self.prior()).transpose()?;
+        let supplied = req
+            .get("prior")
+            .map(|v| tree_state(v, crate::network_type_label(self.params.kind)))
+            .transpose()?;
+        let (revision, scanned) =
+            self.db()
+                .transactionally_with_extension(|db, ext| -> ResultOf<_> {
+                    if let Some(birth) = birthday {
+                        let h = target.map(u64::from).unwrap_or(birth.height);
+                        if h == birth.height {
+                            let prior = supplied.unwrap_or(birth);
+                            if prior.height != h {
+                                return Err(Unavailable);
+                            }
+                            db.truncate_to_chain_state(
+                                prior.to_chain_state().map_err(|_| Unavailable)?,
+                            )?;
+                            ext.execute(
+                                "UPDATE ext_stack_identity SET birthday=? WHERE id=1",
+                                [prior.encode_to_vec()],
+                            )?;
+                        } else {
+                            let height =
+                                BlockHeight::from_u32(u32::try_from(h).map_err(|_| Unavailable)?);
+                            if h < birth.height
+                                || db
+                                    .block_fully_scanned()?
+                                    .is_none_or(|b| b.block_height() < height)
+                            {
+                                return Err(Unavailable);
+                            }
+                            if let Some(prior) = supplied {
+                                let state = prior.to_chain_state().map_err(|_| Unavailable)?;
+                                if state.block_height() != height
+                                    || db.get_block_hash(height)? != Some(state.block_hash())
+                                {
+                                    return Err(Unavailable);
+                                }
+                                db.truncate_to_chain_state(state)?;
+                            } else if db.truncate_to_height(height)? != height {
+                                return Err(Unavailable);
+                            }
+                        }
+                    } else if target.is_some() || supplied.is_some() {
+                        return Err(Unavailable);
+                    }
+                    let scanned = db
+                        .block_fully_scanned()?
+                        .map(|b| u32::from(b.block_height()));
+                    Ok((update_projection(ext, req)?, scanned))
+                })?;
+        Ok(json!({"revision":revision,"scanned":scanned}))
+    }
+
+    fn balances(&mut self) -> ResultOf<Value> {
+        use zcash_client_backend::data_api::{
+            wallet::ConfirmationsPolicy, AccountBalance, Balance,
+        };
+        let id = self.account.ok_or(Unavailable)?;
+        let snapshot = self
+            .db()
+            .get_wallet_snapshot(ConfirmationsPolicy::MIN)?
+            .ok_or(Unavailable)?;
+        let account = snapshot
+            .account_balances()
+            .get(&id)
+            .unwrap_or(&AccountBalance::ZERO);
+        let report = |b: &Balance| json!({"total":b.total().into_u64(),"spendable":b.spendable_value().into_u64()});
+        Ok(json!({
+            "transparent":report(&account.unshielded_balance()),
+            "sapling":report(account.sapling_balance()),
+            "orchard":report(account.orchard_balance()),
+            "ironwood":report(account.ironwood_balance()),
+        }))
+    }
+
+    fn info(&mut self) -> ResultOf<Value> {
+        let birthday = self
+            .account
+            .map(|id| self.db().get_account_birthday(id))
+            .transpose()?
+            .map(u32::from);
+        let scanned = self
+            .db()
+            .block_fully_scanned()?
+            .map(|b| u32::from(b.block_height()));
+        Ok(json!({"birthday":birthday,"scanned":scanned}))
+    }
+
+    fn read(&self, kind: &str) -> ResultOf<Value> {
+        let (revision, encoded): (i64, Option<String>) = self.conn.query_row(
+            "SELECT revision,value FROM ext_stack_data WHERE kind=?",
+            [kind],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let value = encoded
+            .map(|s| serde_json::from_str::<Value>(&s))
+            .transpose()
+            .map_err(|_| Unavailable)?;
+        Ok(json!({"revision":revision,"value":value}))
+    }
+}
+
+fn write(
+    ext: &zcash_client_sqlite::ExtensionTransaction,
+    kind: &str,
+    req: &Value,
+) -> ResultOf<i64> {
+    let version = req["revision"].as_i64().ok_or(Unavailable)?;
+    let next = version.checked_add(1).ok_or(Unavailable)?;
+    let value = match req.get("value") {
+        Some(v) if v.is_object() => Some(v.to_string()),
+        Some(Value::Null) => None,
+        _ => return Err(Unavailable),
+    };
+    if ext.execute(
+        "UPDATE ext_stack_data SET value=?,revision=? WHERE kind=? AND revision=?",
+        (value, next, kind, version),
+    )? != 1
+    {
+        return Err(Unavailable);
+    }
+    Ok(next)
+}
+
+fn update_projection(
+    ext: &zcash_client_sqlite::ExtensionTransaction,
+    req: &Value,
+) -> ResultOf<Option<i64>> {
+    match (req.get("value"), req.get("revision")) {
+        (None, None) => Ok(None),
+        _ if req.get("kind").is_some_and(|v| v != "projection") => Err(Unavailable),
+        _ => write(ext, "projection", req).map(Some),
+    }
+}
+
+pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
+    let op = string(req, "op")?;
+    if op == "delete" {
+        return delete(req);
+    }
+    if matches!(op, "create" | "open") {
+        let mut wallet = Wallet::connect(req, key, op == "create")?;
+        let mut result = wallet.info()?;
+        let mut bytes = [0; 32];
+        rand::rngs::SysRng
+            .try_fill_bytes(&mut bytes)
+            .map_err(|_| Unavailable)?;
+        let handle = hex::encode(bytes);
+        let mut sessions = SESSIONS.lock().map_err(|_| Unavailable)?;
+        if sessions.contains_key(&handle) {
+            return Err(Unavailable);
+        }
+        sessions.insert(handle.clone(), Arc::new(Mutex::new(Some(wallet))));
+        result["handle"] = json!(handle);
+        return Ok(result);
+    }
+    let handle = string(req, "handle")?;
+    if op == "close" {
+        let session = SESSIONS
+            .lock()
+            .map_err(|_| Unavailable)?
+            .remove(handle)
+            .ok_or(Unavailable)?;
+        session.lock().unwrap_or_else(|e| e.into_inner()).take();
+        return Ok(json!({}));
+    }
+    let session = session(handle)?;
+    let mut guard = session.lock().map_err(|_| Unavailable)?;
+    let wallet = guard.as_mut().ok_or(Unavailable)?;
+    wallet.check_file()?;
+    match op {
+        "initialize" => wallet.initialize(req),
+        "info" => wallet.info(),
+        "balances" => wallet.balances(),
+        "scan" => wallet.scan(req),
+        "rewind" => wallet.rewind(req),
+        "read" => wallet.read(string(req, "kind")?),
+        "write" => {
+            let kind = string(req, "kind")?;
+            let account = wallet.account;
+            let params = wallet.params;
+            wallet.db().transactionally_with_extension(|db, ext| {
+                if let Some(id) = account.filter(|_| kind == "projection") {
+                    let cursor = &req["value"]["sync_state"]["cursor"];
+                    let next = if let Some(block) = db.block_fully_scanned()? {
+                        if let Some(hash) = cursor.get("prior_block_hash") {
+                            if hash != &hex::encode(block.block_hash().0) {
+                                return Err(Unavailable);
+                            }
+                        }
+                        block.block_height() + 1
+                    } else {
+                        db.get_account_birthday(id)?
+                    };
+                    if cursor["next_height"] != u32::from(next) {
+                        return Err(Unavailable);
+                    }
+                }
+                if let Some(observations) = req.get("transparent_transactions") {
+                    if kind != "projection" {
+                        return Err(Unavailable);
+                    }
+                    for observation in observations.as_array().ok_or(Unavailable)? {
+                        let tip = db.block_fully_scanned()?.ok_or(Unavailable)?.block_height();
+                        let height = observation["height"]
+                            .as_u64()
+                            .and_then(|h| u32::try_from(h).ok())
+                            .filter(|h| *h > 0 && *h <= u32::from(tip))
+                            .map(BlockHeight::from)
+                            .ok_or(Unavailable)?;
+                        let raw =
+                            hex::decode(string(observation, "hex")?).map_err(|_| Unavailable)?;
+                        let branch =
+                            zcash_protocol::consensus::BranchId::for_height(&params, height);
+                        let mut reader = raw.as_slice();
+                        let transaction =
+                            zcash_primitives::transaction::Transaction::read(&mut reader, branch)
+                                .map_err(|_| Unavailable)?;
+                        if !reader.is_empty()
+                            || transaction.consensus_branch_id() != branch
+                            || transaction.transparent_bundle().is_none()
+                        {
+                            return Err(Unavailable);
+                        }
+                        zcash_client_backend::data_api::wallet::decrypt_and_store_transaction(
+                            &params,
+                            db,
+                            &transaction,
+                            Some(height),
+                        )?;
+                    }
+                }
+                let revision = write(ext, kind, req)?;
+                Ok(json!({"revision":revision}))
+            })
+        }
+        _ => Err(Unavailable),
+    }
+}
+
+impl From<SqliteClientError> for Unavailable {
+    fn from(_: SqliteClientError) -> Self {
+        Unavailable
+    }
+}
+impl From<rusqlite::Error> for Unavailable {
+    fn from(_: rusqlite::Error) -> Self {
+        Unavailable
+    }
+}
+
+fn tree_state(birthday: &Value, network: &str) -> ResultOf<TreeState> {
+    let height = birthday["height"]
+        .as_u64()
+        .filter(|v| *v < u32::MAX as u64)
+        .ok_or(Unavailable)?;
+    let prior = TreeState {
+        network: network.into(),
+        height,
+        hash: string(birthday, "hash")?.into(),
+        sapling_tree: birthday["sapling_tree"].as_str().unwrap_or_default().into(),
+        orchard_tree: birthday["orchard_tree"].as_str().unwrap_or_default().into(),
+        ironwood_tree: birthday["ironwood_tree"]
+            .as_str()
+            .unwrap_or_default()
+            .into(),
+        time: 0,
+    };
+    Ok(prior)
+}
+
+struct Batch(Vec<CompactBlock>);
+
+impl Batch {
+    fn read(input: &Value, prior: &chain::ChainState) -> ResultOf<Self> {
+        let blocks = input
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .ok_or(Unavailable)?;
+        let mut parent = prior.block_hash();
+        let mut expected = u32::from(prior.block_height());
+        let mut batch = Vec::with_capacity(blocks.len());
+        for encoded in blocks {
+            let data = STANDARD
+                .decode(encoded.as_str().ok_or(Unavailable)?)
+                .map_err(|_| Unavailable)?;
+            let block = CompactBlock::decode(data.as_slice()).map_err(|_| Unavailable)?;
+            crate::check_compact_block_fields(&block, true).map_err(|_| Unavailable)?;
+            expected = expected
+                .checked_add(1)
+                .filter(|n| *n < u32::MAX)
+                .ok_or(Unavailable)?;
+            if block.height != u64::from(expected)
+                || block.prev_hash != parent.0
+                || block.chain_metadata.is_none()
+            {
+                return Err(Unavailable);
+            }
+            parent = block.hash();
+            batch.push(block);
+        }
+        Ok(Self(batch))
+    }
+}
+
+impl BlockSource for Batch {
+    type Error = Unavailable;
+    fn with_blocks<F, W>(
+        &self,
+        start: Option<BlockHeight>,
+        limit: Option<usize>,
+        mut visit: F,
+    ) -> Result<(), chain::error::Error<W, Unavailable>>
+    where
+        F: FnMut(CompactBlock) -> Result<(), chain::error::Error<W, Unavailable>>,
+    {
+        for block in self
+            .0
+            .iter()
+            .filter(|b| start.is_none_or(|h| b.height() >= h))
+            .take(limit.unwrap_or(usize::MAX))
+        {
+            visit(block.clone())?;
+        }
+        Ok(())
+    }
+}

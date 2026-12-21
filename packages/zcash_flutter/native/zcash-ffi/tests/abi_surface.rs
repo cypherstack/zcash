@@ -38,6 +38,7 @@ const EXPECTED_SYMBOLS: &[&str] = &[
     "zcash_ffi_unified_address_receivers",
     "zcash_ffi_validate_key",
     "zcash_ffi_version",
+    "zcash_ffi_wallet_db",
 ];
 
 fn exported_symbols() -> Vec<String> {

@@ -1,0 +1,211 @@
+//! Synthetic authenticated transaction observations. No transport or real keys.
+#![cfg(feature = "ironwood-tx-build")]
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use prost::Message;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::ffi::{CStr, CString};
+use zcash_client_backend::proto::compact_formats::CompactBlock;
+use zcash_ffi::wallet_db::access;
+use zcash_keys::keys::{transparent::IncomingViewingKey, UnifiedSpendingKey};
+use zcash_primitives::transaction::{Transaction, TransactionData, TxVersion};
+use zcash_protocol::{
+    consensus::{BlockHeight, BranchId, MainNetwork},
+    value::Zatoshis,
+};
+use zcash_transparent::{
+    address::{Script, TransparentAddress},
+    bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
+};
+
+fn transaction(prevout: OutPoint, recipient: TransparentAddress, amounts: [u64; 2]) -> Transaction {
+    let bundle = Bundle::from_legacy_parts(
+        vec![TxIn::from_parts(prevout, Script::default(), u32::MAX)],
+        amounts
+            .map(|v| TxOut::new(Zatoshis::const_from_u64(v), recipient.script().into()))
+            .to_vec(),
+        Authorized,
+    );
+    TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
+        TxVersion::V5,
+        BranchId::Nu5,
+        0,
+        BlockHeight::from_u32(1_687_140),
+        Some(bundle),
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .freeze()
+    .unwrap()
+}
+
+fn wire(tx: &Transaction) -> String {
+    let mut bytes = vec![];
+    tx.write(&mut bytes).unwrap();
+    hex::encode(bytes)
+}
+
+const KEY: [u8; 32] = [12; 32];
+
+fn scan(handle: &Value, prior: &Value, fork: u8) {
+    let blocks: Vec<String> = (1..=2)
+        .map(|n: u8| {
+            STANDARD.encode(
+                CompactBlock {
+                    height: 1_687_103 + u64::from(n),
+                    hash: vec![n + fork; 32],
+                    prev_hash: vec![if n == 1 { 0 } else { n - 1 + fork }; 32],
+                    chain_metadata: Some(Default::default()),
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            )
+        })
+        .collect();
+    access(
+        &json!({"op":"scan","handle":handle,"prior":prior,"blocks":blocks}),
+        &KEY,
+    )
+    .unwrap();
+}
+
+fn fixture(dir: &tempfile::TempDir) -> (Value, Transaction, Transaction, Value) {
+    let key = KEY;
+    let viewing = UnifiedSpendingKey::from_seed(&MainNetwork, &[42; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key();
+    let recipient = viewing
+        .p2pkh()
+        .unwrap()
+        .derive_external_ivk()
+        .unwrap()
+        .default_address()
+        .0;
+    let ufvk = viewing.encode(&MainNetwork).unwrap();
+    let fingerprint = hex::encode(Sha256::digest(format!(
+        "zcash-account-fingerprint-v1\0mainnet\0{}\0{ufvk}",
+        0
+    )));
+    let prior = json!({"height":1_687_103,"hash":"00".repeat(32)});
+    let req = json!({"op":"create","path":dir.path().join("wallet.db"),"wallet":"fixture","network":"main","fingerprint":fingerprint});
+    let handle = access(&req, &key).unwrap()["handle"].clone();
+    access(
+        &json!({"op":"initialize","handle":handle,"ufvk":ufvk,"birthday":prior}),
+        &key,
+    )
+    .unwrap();
+    scan(&handle, &prior, 0);
+    let income = transaction(OutPoint::new([17; 32], 1), recipient, [50_000, 75_000]);
+    let spend = transaction(
+        OutPoint::new(*income.txid().as_ref(), 0),
+        TransparentAddress::PublicKeyHash([10; 20]),
+        [20_000, 20_000],
+    );
+    (handle, income, spend, prior)
+}
+
+#[test]
+fn transparent_history_spends_only_the_observed_outpoint_at_a_shared_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = KEY;
+    let (handle, income, spend, _) = fixture(&dir);
+    let first = json!({"height":1_687_104,"hex":wire(&income)});
+    let second = json!({"height":1_687_105,"hex":wire(&spend)});
+    let mut write = json!({"op":"write","kind":"projection","handle":handle,"revision":0,
+        "value":{"sync_state":{"cursor":{"next_height":1_687_106}}},
+        "transparent_transactions":[first,{"height":1_687_105,"hex":"00"}]});
+    assert!(
+        access(&write, &key).is_err(),
+        "bad history advanced the checkpoint"
+    );
+    let balances = json!({"op":"balances","handle":handle});
+    assert_eq!(access(&balances, &key).unwrap()["transparent"]["total"], 0);
+    write["transparent_transactions"] = json!([first]);
+    access(&write, &key).unwrap();
+    assert_eq!(
+        access(&balances, &key).unwrap()["transparent"]["total"],
+        125_000
+    );
+    write["transparent_transactions"] = json!([second]);
+    write["revision"] = json!(1);
+    access(&write, &key).unwrap();
+    assert_eq!(
+        access(&balances, &key).unwrap()["transparent"]["total"],
+        75_000
+    );
+    access(&json!({"op":"close","handle":handle}), &key).unwrap();
+}
+
+fn delivery(req: &Value) -> Value {
+    let request = CString::new(req.to_string()).unwrap();
+    unsafe {
+        let ptr = zcash_ffi::zcash_ffi_wallet_db(request.as_ptr(), KEY.as_ptr());
+        assert!(!ptr.is_null());
+        let value = serde_json::from_slice(CStr::from_ptr(ptr).to_bytes()).unwrap();
+        zcash_ffi::zcash_ffi_free_string(ptr);
+        value
+    }
+}
+
+#[test]
+fn retry_rejects_confirmed_competing_spend() {
+    retry_on_changed_fork(false);
+}
+
+#[test]
+fn retry_rejects_rewound_funding() {
+    retry_on_changed_fork(true);
+}
+
+fn retry_on_changed_fork(rewind: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, income, spend, prior) = fixture(&dir);
+    let mut write = json!({"op":"write","kind":"projection","handle":handle,"revision":0,
+        "value":{"sync_state":{"cursor":{"next_height":1_687_106}}},
+        "transparent_transactions":[{"height":1_687_104,"hex":wire(&income)}]});
+    access(&write, &KEY).unwrap();
+    let txid = spend.txid().to_string();
+    let mut begin = json!({"op":"delivery","action":"begin","handle":handle,
+        "tip":1_687_105,"txid":txid,"fee":10_000,"hex":wire(&spend),"nullifiers":[]});
+    for retry in [false, true] {
+        begin["retry"] = json!(retry);
+        let reply = delivery(&begin);
+        assert_eq!(reply["status"], "ok");
+        assert_eq!(reply["initial"], !retry);
+        assert!(reply["hex"] == begin["hex"]);
+        assert_eq!(
+            delivery(&json!({"op":"delivery","action":"unknown","handle":handle,
+            "txid":txid,"attempt":reply["attempt"]}))["status"],
+            "ok"
+        );
+    }
+    if rewind {
+        access(
+            &json!({"op":"rewind","height":null,"handle":handle,"revision":1,"value":null}),
+            &KEY,
+        )
+        .unwrap();
+        // Scan a replacement fork to exactly the same height, omitting the income.
+        scan(&handle, &prior, 7);
+    } else {
+        let other = transaction(
+            OutPoint::new(*income.txid().as_ref(), 0),
+            TransparentAddress::PublicKeyHash([11; 20]),
+            [10_000, 30_000],
+        );
+        write["revision"] = json!(1);
+        write["transparent_transactions"] = json!([{"height":1_687_105,"hex":wire(&other)}]);
+        access(&write, &KEY).unwrap();
+    }
+    let refused = delivery(&begin);
+    assert_eq!(refused["category"], "wallet_unavailable");
+    assert!(refused.get("hex").is_none());
+    // No RPC can be made and failure to retry never releases an earlier hold.
+    let status = delivery(&json!({"op":"delivery","action":"status","handle":handle,"txid":txid}));
+    assert_eq!(status["status"], "ok");
+    assert_eq!(status["delivery_status"], "unknown");
+    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+}

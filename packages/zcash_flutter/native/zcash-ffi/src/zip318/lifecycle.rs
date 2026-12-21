@@ -1,16 +1,25 @@
-//! One call operates on an isolated snapshot. The wallet commits the returned
-//! state and its delivery journal in the same authenticated file replacement.
+//! Stack selects consent, timing and transport. WalletDb owns the signed
+//! plan, the proof, wallet observations and every spend made from it.
 use super::*;
+use crate::{
+    wallet_db::{self, WalletNetwork},
+    wallet_recovery::Recovery,
+};
 use rand_core::Rng;
+use rusqlite::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use zcash_keys::keys::{UnifiedFullViewingKey, UnifiedSpendingKey};
+use zcash_client_backend::data_api::{Account, WalletRead};
+use zcash_client_sqlite::{
+    pool_migration::orchard_ironwood::PoolMigrations, util::SystemClock, AccountUuid, WalletDb,
+};
+use zcash_keys::keys::UnifiedSpendingKey;
+use zcash_pool_migration::wallet::WalletMigration;
 use zcash_pool_migration::{
-    build::AccountDerivation,
     engine::{
         self, MigrationCrypto, MigrationPlan, MigrationState, MigrationTransaction,
-        MigrationTransferId, MigrationTxState, PoolMigrationRead, PoolMigrationWrite, ProveOutcome,
+        MigrationTransferId, MigrationTxState, PoolMigrationRead, PoolMigrationWrite,
         ProvedTransaction,
     },
     pools::crossing::{Crossing, OrchardToIronwood},
@@ -233,122 +242,96 @@ impl PoolMigrationWrite for Store {
     }
 }
 
-// Signing takes place in this call only. Every source note is reconstructed
-// and checked against its witness and the account derived from the seed.
-struct Signer {
-    store: Store,
-    ufvk: UnifiedFullViewingKey,
-    derivation: AccountDerivation,
-    notes: Vec<orchard::Note>,
+struct Wallet<'a> {
+    conn: &'a mut Connection,
+    params: WalletNetwork,
+    account: AccountUuid,
 }
-impl MigrationBackend for Signer {
-    type Error = BuildError;
-    type Crossing = OrchardToIronwood;
-    fn spendable_source_note_values(&self) -> ResultOf<Vec<Zatoshis>> {
-        self.notes
-            .iter()
-            .map(|n| zatoshis(n.value().inner(), "note"))
-            .collect()
+impl Wallet<'_> {
+    fn store(&mut self) -> ResultOf<PoolMigrations<&mut Connection, WalletNetwork, SystemClock>> {
+        PoolMigrations::for_account(self.params, SystemClock, &mut *self.conn, self.account)
+            .map_err(|_| invalid())
     }
-    fn chain_tip_height(&self) -> ResultOf<BlockHeight> {
-        Ok(self.store.tip)
+    fn load(&mut self) -> ResultOf<MigrationState> {
+        self.store()?
+            .latest_migration()
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)
     }
-    fn scheduling_params(&self) -> SchedulingParams {
-        SchedulingParams::ZIP_318
+    fn instance(&mut self) -> ResultOf<String> {
+        let rows = self.store()?.list_migrations().map_err(|_| invalid())?;
+        Ok(rows
+            .first()
+            .ok_or_else(invalid)?
+            .id()
+            .expose_uuid()
+            .to_string())
     }
-}
-impl MigrationCrypto for Signer {
-    fn ufvk(&self) -> &UnifiedFullViewingKey {
-        &self.ufvk
+    fn persist(&mut self, state: &MigrationState) -> ResultOf<()> {
+        self.store()?
+            .replace_migration(state)
+            .map_err(|_| invalid())
     }
-    fn account_derivation(&self) -> ResultOf<Option<AccountDerivation>> {
-        Ok(Some(self.derivation.clone()))
+    fn recovery(&mut self) -> ResultOf<Recovery<'_, WalletNetwork>> {
+        Recovery::open(self.conn, self.params, self.account).map_err(|_| invalid())
     }
-    fn resolve_wallet_note(&self, index: usize) -> ResultOf<orchard::Note> {
-        self.notes.get(index).cloned().ok_or_else(invalid)
-    }
-}
-impl PoolMigrationRead for Signer {
-    type Error = BuildError;
-    type Crossing = OrchardToIronwood;
-    fn get_migration(&self) -> ResultOf<Option<MigrationState>> {
-        self.store.get_migration()
-    }
-    fn mined_height(&self, id: TxId) -> ResultOf<Option<BlockHeight>> {
-        self.store.mined_height(id)
-    }
-    fn check_step_satisfiability(
-        &self,
-        tx: &MigrationTransaction,
-        d: ReorgSettleDepth,
-    ) -> ResultOf<StepSatisfiability> {
-        self.store.check_step_satisfiability(tx, d)
-    }
-}
-impl PoolMigrationWrite for Signer {
-    fn replace_migration(&mut self, state: &MigrationState) -> ResultOf<()> {
-        self.store.replace_migration(state)
-    }
-    fn update_transaction(&mut self, id: MigrationTransferId, s: MigrationTxState) -> ResultOf<()> {
-        self.store.update_transaction(id, s)
-    }
-    fn store_proved_transaction(
+    fn sign(
         &mut self,
-        state: &mut MigrationState,
-        p: ProvedTransaction,
-    ) -> ResultOf<()> {
-        self.store.store_proved_transaction(state, p)
-    }
-}
-fn sign<P: Parameters + Copy>(
-    params: P,
-    req: &Value,
-    tip: BlockHeight,
-    preview: Option<Preview>,
-    previous: Option<(MigrationState, MigrationTransferId)>,
-) -> ResultOf<MigrationState> {
-    if let Some(preview) = &preview {
-        check_plan(&params, &preview.plan, tip)?;
-    }
-    let seed = hex::decode(req["seed"].as_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
-    let account = AccountId::ZERO;
-    let fp = zip32::fingerprint::SeedFingerprint::from_seed(&seed).ok_or_else(invalid)?;
-    let usk = UnifiedSpendingKey::from_seed(&params, &seed, account).map_err(|_| invalid())?;
-    let spends = parse_orchard_family_spends(req, "orchard_spends", "orchard")?;
-    let material = decode_orchard_notes(params, &seed, account, &spends)?;
-    let actual = material
-        .notes
-        .iter()
-        .map(|(n, _)| n.nullifier(&material.fvk).to_bytes())
-        .collect::<Vec<_>>();
-    let supplied = req["orchard_spends"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .iter()
-        .map(|s| bytes(&s["nullifier"]))
-        .collect::<ResultOf<Vec<_>>>()?;
-    if actual != supplied || !params.is_nu_active(NetworkUpgrade::Nu6_3, tip + 1) {
-        return Err(invalid());
-    }
-    let mut wallet = Signer {
-        store: Store::new(tip, None),
-        ufvk: usk.to_unified_full_viewing_key(),
-        derivation: AccountDerivation::new(fp, account),
-        notes: material.notes.into_iter().map(|(n, _)| n).collect(),
-    };
-    let sk = usk.orchard().ok_or_else(invalid)?;
-    let mut rng = BuildRng::os();
-    if let Some(preview) = preview {
-        if preview.network != params.network_type()
-            || preview.nu63 != params.activation_height(NetworkUpgrade::Nu6_3)
-            || actual != preview.notes
+        req: &Value,
+        tip: BlockHeight,
+        previous: Option<(MigrationState, MigrationTransferId)>,
+    ) -> ResultOf<MigrationState> {
+        let db = WalletDb::from_connection(&*self.conn, self.params, SystemClock, BuildRng::os());
+        let account = db
+            .get_account(self.account)
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)?;
+        let ufvk = account.ufvk().ok_or_else(invalid)?;
+        let seed = hex::decode(req["seed"].as_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
+        let usk = UnifiedSpendingKey::from_seed(&self.params, &seed, AccountId::ZERO)
+            .map_err(|_| invalid())?;
+        if usk
+            .to_unified_full_viewing_key()
+            .encode(&self.params)
+            .map_err(|_| invalid())?
+            != ufvk.encode(&self.params).map_err(|_| invalid())?
+            || !self.params.is_nu_active(NetworkUpgrade::Nu6_3, tip + 1)
         {
             return Err(invalid());
         }
+        let sk = usk.orchard().ok_or_else(invalid)?;
+        let mut source =
+            WalletMigration::new(&db, self.account, ufvk.clone(), Store::new(tip, None));
+        let mut rng = BuildRng::os();
+        if let Some((mut state, id)) = previous {
+            engine::rebuild_expired_transfer(&self.params, &source, sk, &mut state, id, &mut rng)
+                .map_err(|_| err("rebuild_failed", "Could not renew the expired transfer"))?;
+            return Ok(state);
+        }
+        let preview = take_preview(req)?;
+        check_plan(&self.params, &preview.plan, tip)?;
+        if preview.network != self.params.network_type()
+            || preview.nu63 != self.params.activation_height(NetworkUpgrade::Nu6_3)
+        {
+            return Err(invalid());
+        }
+        let fvk = ufvk.orchard().ok_or_else(invalid)?;
+        let values = source
+            .spendable_source_note_values()
+            .map_err(|_| invalid())?;
+        if values.len() != preview.notes.len() {
+            return Err(invalid());
+        }
+        for (index, nf) in preview.notes.iter().enumerate() {
+            let note = source.resolve_wallet_note(index).map_err(|_| invalid())?;
+            if note.nullifier(fvk).to_bytes() != *nf {
+                return Err(invalid());
+            }
+        }
         engine::commit_preparation(
-            &params,
+            &self.params,
             tip + 1,
-            &mut wallet,
+            &mut source,
             sk,
             &preview.plan,
             &mut rng,
@@ -359,13 +342,7 @@ fn sign<P: Parameters + Copy>(
                 "commit_failed",
                 "Migration signing failed. Review a fresh plan.",
             )
-        })?;
-        wallet.store.state.ok_or_else(invalid)
-    } else {
-        let (mut state, id) = previous.ok_or_else(invalid)?;
-        engine::rebuild_expired_transfer(&params, &wallet, sk, &mut state, id, &mut rng)
-            .map_err(|_| err("rebuild_failed", "Could not renew the expired transfer"))?;
-        Ok(state)
+        })
     }
 }
 
@@ -486,52 +463,6 @@ fn fresh_boundary<P: Parameters>(
     Ok(true)
 }
 
-fn prove<P: Parameters>(
-    params: &P,
-    req: &Value,
-    store: &mut Store,
-    state: &mut MigrationState,
-    id: MigrationTransferId,
-) -> ResultOf<Value> {
-    let row = at(state, id)?;
-    let anchor = height(&req["anchor_height"])?;
-    if row.anchor_boundary().is_some_and(|h| h != anchor) {
-        return Err(invalid());
-    }
-    let expected = row.txid().ok_or_else(invalid)?;
-    let expiry = row.expiry_height();
-    let mut prover = prover::RequestProver::new(req, anchor, store.tip)?;
-    let result = if row.kind().transfer_crossing().is_some() {
-        engine::prove_transfer(
-            params,
-            &mut prover,
-            state,
-            id,
-            store.tip,
-            &mut BuildRng::os(),
-        )
-    } else {
-        engine::prove_preparation(&mut prover, state, id, anchor)
-    }
-    .map_err(|_| {
-        err(
-            "prove_failed",
-            "Migration witnesses or proof could not be verified",
-        )
-    })?;
-    let ProveOutcome::Proved(proved) = result else {
-        return Ok(Value::Null);
-    };
-    let tx = prover::extract(proved.pczt())?;
-    if tx.txid() != expected || tx.expiry_height() != expiry {
-        return Err(invalid());
-    }
-    let mut raw = Vec::new();
-    tx.write(&mut raw).map_err(|_| invalid())?;
-    store.store_proved_transaction(state, proved)?;
-    Ok(json!({"id":u32::from(id),"hex":hex::encode(raw)}))
-}
-
 fn describe<P: Parameters>(params: &P, row: &MigrationTransaction) -> ResultOf<Value> {
     let artifact = pczt(row)?;
     let branch =
@@ -555,6 +486,7 @@ fn describe<P: Parameters>(params: &P, row: &MigrationTransaction) -> ResultOf<V
 
 fn drive<P: Parameters>(
     params: &P,
+    mut wallet: Option<&mut Wallet>,
     store: &mut Store,
     state: &mut MigrationState,
     respace_from: Option<BlockHeight>,
@@ -565,13 +497,21 @@ fn drive<P: Parameters>(
         row.txid().is_some_and(|id| store.mined.contains_key(&id))
     })?;
     let config = AdvanceConfig::new(ReorgSettleDepth::new(3), spacing);
-    let action = advance_migration(
-        store,
-        state,
-        DuenessTargets::new(target, target),
-        &config,
-        &mut BuildRng::os(),
-    )?;
+    let targets = DuenessTargets::new(target, target);
+    let action = match wallet.as_mut() {
+        Some(w) => advance_migration(
+            &mut w.store()?,
+            state,
+            targets,
+            &config,
+            &mut BuildRng::os(),
+        )
+        .map_err(|_| invalid())?,
+        #[cfg(test)]
+        None => advance_migration(store, state, targets, &config, &mut BuildRng::os())?,
+        #[cfg(not(test))]
+        None => return Err(invalid()),
+    };
     let (kind, id) = match action.step() {
         AdvanceStep::Prove { transactions } => {
             // One proof per sync. A transfer waits until its scheduled tip,
@@ -609,17 +549,62 @@ fn chosen(req: &Value) -> ResultOf<MigrationTransferId> {
     Ok(MigrationTransferId::new(id))
 }
 
+#[cfg(test)]
+#[path = "fixture.rs"]
+mod fixture;
+
 pub(super) fn run(req: &Value) -> ResultOf<Value> {
     let network = read_network(req)?;
     let nu63 = crate::staged_regtest::read_activation_height(req, network)?;
-    match network {
-        NetworkType::Main => run_for(Network::MainNetwork, req),
-        NetworkType::Test => run_for(Network::TestNetwork, req),
-        NetworkType::Regtest => run_for(regtest_params(nu63), req),
+    #[cfg(test)]
+    if req.get("handle").is_none() {
+        return match network {
+            NetworkType::Main => run_for(Network::MainNetwork, req, None),
+            NetworkType::Test => run_for(Network::TestNetwork, req, None),
+            NetworkType::Regtest => run_for(regtest_params(nu63), req, None),
+        };
     }
+    let handle = req["handle"].as_str().ok_or_else(invalid)?;
+    wallet_db::with_wallet(handle, |conn, params, account, delivery| {
+        if delivery.is_some()
+            || params.network_type() != network
+            || (network == NetworkType::Regtest
+                && params.activation_height(NetworkUpgrade::Nu6_3)
+                    != regtest_params(nu63).activation_height(NetworkUpgrade::Nu6_3))
+        {
+            return Err(wallet_db::Unavailable);
+        }
+        let db = WalletDb::from_connection(&*conn, params, SystemClock, BuildRng::os());
+        let tip = db
+            .block_fully_scanned()?
+            .map(|b| b.block_height())
+            .ok_or(wallet_db::Unavailable)?;
+        if req["engine"] != "cancel"
+            && req["engine"] != "current"
+            && (db.chain_height()? != Some(tip) || req["tip_height"] != u32::from(tip))
+        {
+            return Err(wallet_db::Unavailable);
+        }
+        let mut w = Wallet {
+            conn,
+            params,
+            account,
+        };
+        if req["engine"] == "current" {
+            let mut current = req.clone();
+            current["tip_height"] = json!(u32::from(tip));
+            return Ok(run_for(params, &current, Some(&mut w)));
+        }
+        Ok(run_for(params, req, Some(&mut w)))
+    })
+    .map_err(|_| invalid())?
 }
 
-fn run_for<P: Parameters + Copy>(params: P, req: &Value) -> ResultOf<Value> {
+fn run_for<P: Parameters + Copy>(
+    params: P,
+    req: &Value,
+    mut wallet: Option<&mut Wallet>,
+) -> ResultOf<Value> {
     let op = req["engine"].as_str().ok_or_else(invalid)?;
     let tip = height(&req["tip_height"])?;
     let chain = json!([
@@ -629,23 +614,62 @@ fn run_for<P: Parameters + Copy>(params: P, req: &Value) -> ResultOf<Value> {
             .map(u32::from)
     ]);
     let prev = &req["snapshot"];
-    let mut state = if op == "commit" {
+    let mut state = if op == "current" {
+        let w = wallet.as_deref_mut().ok_or_else(invalid)?;
+        let Some(state) = w.store()?.get_migration().map_err(|_| invalid())? else {
+            return Ok(json!({"snapshot":null}));
+        };
+        state
+    } else if op == "commit" {
         if !prev.is_null() {
             return Err(invalid());
         }
-        sign(params, req, tip, Some(take_preview(req)?), None)?
+        match wallet.as_deref_mut() {
+            Some(w) => {
+                if w.store()?.get_migration().map_err(|_| invalid())?.is_some() {
+                    return Err(invalid());
+                }
+                let state = w.sign(req, tip, None)?;
+                w.persist(&state)?;
+                state
+            }
+            #[cfg(test)]
+            None => fixture::sign(params, req, tip, Some(take_preview(req)?), None)?,
+            #[cfg(not(test))]
+            None => return Err(invalid()),
+        }
     } else {
         if prev["chain"] != chain {
             return Err(invalid());
         }
-        storage::decode(&prev["state"])?
+        match wallet.as_deref_mut() {
+            Some(w) => {
+                if prev["state"]["instance"] != w.instance()? {
+                    return Err(invalid());
+                }
+                w.load()?
+            }
+            #[cfg(test)]
+            None => storage::decode(&prev["state"])?,
+            #[cfg(not(test))]
+            None => return Err(invalid()),
+        }
     };
     let mut store = Store::new(tip, None);
     let mut built = Value::Null;
     let (mut action, mut id) = match op {
-        "commit" => ("wait".to_owned(), None),
+        "commit" | "current" => ("wait".to_owned(), None),
+        "advance" | "cancel" if state.is_terminal() && wallet.is_some() => {
+            ("complete".to_owned(), None)
+        }
+        _ if state.is_terminal() && wallet.is_some() => return Err(invalid()),
         "cancel" => {
-            state.mark_cancelled();
+            if let Some(w) = wallet.as_deref_mut() {
+                w.recovery()?.cancel().map_err(|_| invalid())?;
+                state = w.load()?;
+            } else {
+                state.mark_cancelled();
+            }
             ("complete".to_owned(), None)
         }
         "broadcast" | "refused" => {
@@ -665,7 +689,10 @@ fn run_for<P: Parameters + Copy>(params: P, req: &Value) -> ResultOf<Value> {
             if op == "broadcast" {
                 state.mark_broadcast(id)
             } else {
-                state.report_broadcast_failure(id, tip)
+                state.report_broadcast_failure(id, tip);
+                if let Some(w) = wallet.as_deref_mut() {
+                    w.persist(&state)?;
+                }
             }
             ("wait".to_owned(), None)
         }
@@ -690,7 +717,13 @@ fn run_for<P: Parameters + Copy>(params: P, req: &Value) -> ResultOf<Value> {
             }
             state.truncate_to_height(rewind);
             let respace_from = req.get("respace_from").map(height).transpose()?;
-            let mut next = drive(&params, &mut store, &mut state, respace_from)?;
+            let mut next = drive(
+                &params,
+                wallet.as_deref_mut(),
+                &mut store,
+                &mut state,
+                respace_from,
+            )?;
             // The wallet promises to stop the entire schedule when any
             // planned input is spent elsewhere, including a later layer.
             if state.transactions().iter().any(|tx| {
@@ -728,21 +761,75 @@ fn run_for<P: Parameters + Copy>(params: P, req: &Value) -> ResultOf<Value> {
                     if needs_review(&params, tip, &describe(&params, at(&state, id)?)?)? {
                         return Err(invalid());
                     }
-                    built = prove(&params, req, &mut store, &mut state, id)?;
+                    if let Some(w) = wallet.as_deref_mut() {
+                        let tx = at(&state, id)?.txid().ok_or_else(invalid)?;
+                        w.persist(&state)?;
+                        w.recovery()?
+                            .prove(tx)
+                            .map_err(|_| err("prove_failed", "Wallet proof unavailable"))?;
+                        state = w.load()?;
+                        let instance = w.instance()?.parse().map_err(|_| invalid())?;
+                        let (anchor, hash) = w
+                            .recovery()?
+                            .proof_anchor(instance, tx)
+                            .map_err(|_| invalid())?
+                            .ok_or_else(invalid)?;
+                        built = json!({"id":u32::from(id),"anchor_height":anchor,"anchor_hash":hex::encode(hash)});
+                    } else {
+                        #[cfg(test)]
+                        {
+                            built = fixture::prove(&params, req, &mut store, &mut state, id)?;
+                        }
+                    }
                 } else {
-                    state = sign(params, req, tip, None, Some((state, id)))?;
+                    state = match wallet.as_deref_mut() {
+                        Some(w) => w.sign(req, tip, Some((state, id)))?,
+                        #[cfg(test)]
+                        None => fixture::sign(params, req, tip, None, Some((state, id)))?,
+                        #[cfg(not(test))]
+                        None => return Err(invalid()),
+                    };
                 }
-                next = drive(&params, &mut store, &mut state, None)?;
+                next = drive(&params, wallet.as_deref_mut(), &mut store, &mut state, None)?;
+            }
+            // advance_migration persists terminal transitions. A second write
+            // would create a different plan because no pending row remains.
+            if !state.is_terminal() {
+                if let Some(w) = wallet.as_deref_mut() {
+                    w.persist(&state)?;
+                }
             }
             next
         }
         _ => return Err(invalid()),
     };
-    let rows = state
+    let mut rows = state
         .transactions()
         .iter()
         .map(|tx| describe(&params, tx))
         .collect::<ResultOf<Vec<_>>>()?;
+    // The UI projection can lag any committed step. Only the native
+    // receipt and proof checkpoint can establish the handoff and anchor.
+    if let Some(w) = wallet.as_deref_mut() {
+        let instance = w.instance()?.parse().map_err(|_| invalid())?;
+        let recovery = w.recovery()?;
+        for (row, tx) in rows.iter_mut().zip(state.transactions()) {
+            if !matches!(
+                tx.state(),
+                MigrationTxState::Proved | MigrationTxState::Broadcast { .. }
+            ) {
+                continue;
+            }
+            let txid = tx.txid().ok_or_else(invalid)?;
+            row["delivery"] = json!(recovery.status(txid).map_err(|_| invalid())?);
+            if let Some((height, hash)) = recovery
+                .proof_anchor(instance, txid)
+                .map_err(|_| invalid())?
+            {
+                row["proof"] = json!([height, hex::encode(hash)]);
+            }
+        }
+    }
     // An upgrade can invalidate a signature sooner than its wire expiry.
     // A new run requires review. Never reprice an already submitted tx.
     if !state.is_terminal() {
@@ -767,11 +854,23 @@ fn run_for<P: Parameters + Copy>(params: P, req: &Value) -> ResultOf<Value> {
             }
         }
     }
-    Ok(
-        json!({"snapshot":{"chain":chain,"state":storage::encode(&state),
+    let reference = match wallet {
+        Some(w) => json!({"version":1,"instance":w.instance()?}),
+        #[cfg(test)]
+        None => storage::encode(&state),
+        #[cfg(not(test))]
+        None => return Err(invalid()),
+    };
+    let residual = state
+        .preparation()
+        .residual_notes()
+        .iter()
+        .map(|v| u64::from(*v))
+        .sum::<u64>();
+    Ok(json!({"snapshot":{"chain":chain,"state":reference,
+        "residual":residual, "status":state.status().as_ref(),
         "upcoming":upcoming(&state, tip, id),
-        "tip":u32::from(tip),"rows":rows,"action":action,"id":id.map(u32::from)},"built":built}),
-    )
+        "tip":u32::from(tip),"rows":rows,"action":action,"id":id.map(u32::from)},"built":built}))
 }
 
 pub(super) fn upcoming(

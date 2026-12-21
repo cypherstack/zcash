@@ -1,0 +1,399 @@
+use rusqlite::Connection;
+#[cfg(feature = "ironwood-tx-build")]
+fn fingerprint(ufvk: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(format!(
+        "zcash-account-fingerprint-v1\0mainnet\0{}\0{ufvk}",
+        0
+    )))
+}
+
+#[test]
+fn encrypted_store_requires_cipher_provider() {
+    let conn = Connection::open_in_memory().unwrap();
+    let cipher: Option<String> = conn
+        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .ok();
+    assert!(cipher.is_some_and(|v| !v.is_empty()), "SQLCipher required");
+}
+
+#[cfg(feature = "ironwood-tx-build")]
+#[test]
+fn a_reopened_wallet_requires_the_original_key_and_identity() {
+    use serde_json::json;
+    use zcash_ffi::wallet_db::access;
+    use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_protocol::consensus::MainNetwork;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("wallet.db");
+    let key = [7; 32];
+    let ufvk = UnifiedSpendingKey::from_seed(&MainNetwork, &[42; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key()
+        .encode(&MainNetwork)
+        .unwrap();
+    let marker = "public-fixture-account-marker";
+    let mut req = json!({"op":"create","path":file,"wallet":marker,"network":"main","fingerprint":fingerprint(&ufvk)});
+    let handle = access(&req, &key).unwrap()["handle"].clone();
+    let init = json!({"op":"initialize","handle":handle,"ufvk":ufvk,"birthday":{"height":419199,"hash":"00".repeat(32)}});
+    let mut wrong = init.clone();
+    wrong["ufvk"] =
+        json!(
+            UnifiedSpendingKey::from_seed(&MainNetwork, &[67; 32], zip32::AccountId::ZERO)
+                .unwrap()
+                .to_unified_full_viewing_key()
+                .encode(&MainNetwork)
+                .unwrap()
+        );
+    assert!(access(&wrong, &key).is_err());
+    assert_eq!(access(&init, &key).unwrap()["birthday"], 419200);
+    assert_eq!(access(&init, &key).unwrap()["birthday"], 419200);
+    wrong = init.clone();
+    wrong["birthday"]["height"] = json!(419200);
+    assert!(access(&wrong, &key).is_err());
+    access(&json!({"op":"close","handle":handle}), &key).unwrap();
+    assert!(access(&req, &key).is_err());
+    req["op"] = json!("open");
+    let opened = access(&req, &key).unwrap();
+    assert_eq!(opened["birthday"], 419200);
+    access(&json!({"op":"close","handle":opened["handle"]}), &key).unwrap();
+    assert!(access(&req, &[1; 32]).is_err());
+    req["wallet"] = json!("another");
+    assert!(access(&req, &key).is_err());
+    let bytes = std::fs::read(file).unwrap();
+    for needle in ["SQLite format 3", marker, &ufvk] {
+        assert!(!bytes.windows(needle.len()).any(|v| v == needle.as_bytes()));
+    }
+}
+
+#[cfg(feature = "ironwood-tx-build")]
+#[test]
+fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use prost::Message;
+    use serde_json::json;
+    use zcash_client_backend::proto::compact_formats::CompactBlock;
+    use zcash_ffi::wallet_db::access;
+    use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_protocol::consensus::MainNetwork;
+    let dir = tempfile::tempdir().unwrap();
+    let key = [12; 32];
+    let ufvk = UnifiedSpendingKey::from_seed(&MainNetwork, &[42; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key()
+        .encode(&MainNetwork)
+        .unwrap();
+    let prior = json!({"height":419199,"hash":"00".repeat(32)});
+    let mut req = json!({"op":"create","path":dir.path().join("wallet.db"),"wallet":"fixture","network":"main","fingerprint":fingerprint(&ufvk)});
+    let size = || {
+        std::fs::metadata(dir.path().join("wallet.db"))
+            .unwrap()
+            .len()
+    };
+    let start = std::time::Instant::now();
+    let handle = access(&req, &key).unwrap()["handle"].clone();
+    access(
+        &json!({"op":"initialize","handle":handle,"ufvk":ufvk,"birthday":prior}),
+        &key,
+    )
+    .unwrap();
+    eprintln!("New database: {:?}, {} bytes", start.elapsed(), size());
+    let block = |h: u64| {
+        STANDARD.encode(
+            CompactBlock {
+                height: h,
+                hash: vec![1; 32],
+                prev_hash: vec![0; 32],
+                chain_metadata: Some(Default::default()),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        )
+    };
+    let mut scan =
+        json!({"op":"scan","handle":handle,"prior":prior,"value":{"height":419200},"revision":0});
+    let mut wrong = scan.clone();
+    wrong["prior"]["hash"] = json!("02".repeat(32));
+    wrong["blocks"] = json!([STANDARD.encode(
+        CompactBlock {
+            height: 419200,
+            hash: vec![1; 32],
+            prev_hash: vec![2; 32],
+            chain_metadata: Some(Default::default()),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    )]);
+    assert!(
+        access(&wrong, &key).is_err(),
+        "the caller substituted a different birthday block"
+    );
+    scan["blocks"] = json!([block(419200)]);
+    let mut stale = scan.clone();
+    stale["revision"] = json!(1);
+    assert!(access(&stale, &key).is_err());
+    let start = std::time::Instant::now();
+    let scanned = access(&scan, &key).unwrap();
+    assert_eq!(scanned["scanned"], 419200);
+    assert_eq!(
+        access(&json!({"op":"info","handle":handle}), &key).unwrap()["scanned"],
+        419200
+    );
+    assert_eq!(scanned["revision"], 1);
+    let stale = json!({"op":"write","kind":"projection","handle":handle,"revision":1,
+        "value":{"sync_state":{"cursor":{"next_height":419200}}}});
+    assert!(
+        access(&stale, &key).is_err(),
+        "a stale cursor replaced the active tip"
+    );
+    eprintln!(
+        "One empty block with warm handle: {:?}, {} bytes",
+        start.elapsed(),
+        size()
+    );
+    scan["blocks"] = json!([block(419202)]);
+    scan["revision"] = json!(1);
+    assert!(access(&scan, &key).is_err());
+    access(&json!({"op":"close","handle":handle}), &key).unwrap();
+    req["op"] = json!("open");
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let opened = access(&req, &key).unwrap();
+        eprintln!("Reopen: {:?}", start.elapsed());
+        assert_eq!(opened["scanned"], 419200);
+        let handle = opened["handle"].clone();
+        assert_eq!(
+            access(
+                &json!({"op":"read","handle":handle,"kind":"projection"}),
+                &key
+            )
+            .unwrap(),
+            json!({"revision":1,"value":{"height":419200}})
+        );
+        access(&json!({"op":"close","handle":handle}), &key).unwrap();
+    }
+}
+
+#[cfg(feature = "ironwood-tx-build")]
+#[test]
+fn only_the_live_owner_can_use_or_relinquish_a_wallet() {
+    use serde_json::json;
+    use zcash_ffi::wallet_db::access;
+    let dir = tempfile::tempdir().unwrap();
+    let key = [4; 32];
+    let file = dir.path().join("wallet.db");
+    let mut req = json!({"op":"create","path":file,"wallet":"fixture","network":"main",
+                         "fingerprint":"fixture-account"});
+    let handle = access(&req, &key).unwrap()["handle"].clone();
+    assert_eq!(handle.as_str().unwrap().len(), 64);
+    req["op"] = json!("open");
+    assert!(access(&req, &key).is_err());
+    let read = json!({"op":"read","kind":"pending","handle":handle});
+    assert_eq!(
+        access(&read, &key).unwrap(),
+        json!({"revision":0,"value":null})
+    );
+    let close = json!({"op":"close","handle":handle});
+    assert!(access(&close, &key).is_ok());
+    let reopened = access(&req, &key).unwrap()["handle"].clone();
+    assert_ne!(handle, reopened);
+    assert!(access(&read, &key).is_err());
+    assert!(access(&close, &key).is_err());
+    access(&json!({"op":"close","handle":reopened}), &key).unwrap();
+}
+
+#[cfg(feature = "ironwood-tx-build")]
+#[test]
+fn a_stale_projection_cannot_discard_a_reservation() {
+    use serde_json::json;
+    use zcash_ffi::wallet_db::access;
+    let dir = tempfile::tempdir().unwrap();
+    let key = [7; 32];
+    let file = dir.path().join("wallet.db");
+    let mut req = json!({"op":"create","path":file,"wallet":"fixture","network":"main","fingerprint":"fixture-account"});
+    let handle = access(&req, &key).unwrap()["handle"].clone();
+    let write = |kind: &str, value: u32| json!({"op":"write","kind":kind,"handle":handle,"revision":0,"value":{"marker":value}});
+    let reservation = write("pending", 1);
+    assert_eq!(access(&reservation, &key).unwrap()["revision"], 1);
+    assert_eq!(
+        access(&write("projection", 2), &key).unwrap()["revision"],
+        1
+    );
+    assert!(access(&write("pending", 3), &key).is_err());
+    assert!(access(&write("projection", 4), &key).is_err());
+    access(&json!({"op":"close","handle":handle}), &key).unwrap();
+    req["op"] = json!("open");
+    let handle = access(&req, &key).unwrap()["handle"].clone();
+    for (kind, marker) in [("pending", 1), ("projection", 2)] {
+        let read = json!({"op":"read","kind":kind,"handle":handle});
+        assert_eq!(
+            access(&read, &key).unwrap(),
+            json!({"revision":1,"value":{"marker":marker}})
+        );
+    }
+    access(&json!({"op":"close","handle":handle}), &key).unwrap();
+}
+
+#[cfg(feature = "ironwood-tx-build")]
+#[test]
+fn rewind_rolls_back_with_a_stale_projection_and_preserves_pending_on_rescan() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use prost::Message;
+    use serde_json::json;
+    use zcash_client_backend::proto::compact_formats::CompactBlock;
+    use zcash_ffi::wallet_db::access;
+    use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_protocol::consensus::MainNetwork;
+    let dir = tempfile::tempdir().unwrap();
+    let key = [12; 32];
+    let ufvk = UnifiedSpendingKey::from_seed(&MainNetwork, &[42; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key()
+        .encode(&MainNetwork)
+        .unwrap();
+    let prior = json!({"height":419199,"hash":"00".repeat(32)});
+    let mut req = json!({"op":"create","path":dir.path().join("wallet.db"),"wallet":"fixture","network":"main","fingerprint":fingerprint(&ufvk)});
+    let handle = access(&req, &key).unwrap()["handle"].clone();
+    access(
+        &json!({"op":"initialize","handle":handle,"ufvk":ufvk,"birthday":prior}),
+        &key,
+    )
+    .unwrap();
+    let blocks: Vec<String> = (1..=2)
+        .map(|n: u8| {
+            STANDARD.encode(
+                CompactBlock {
+                    height: 419199 + u64::from(n),
+                    hash: vec![n; 32],
+                    prev_hash: vec![n - 1; 32],
+                    chain_metadata: Some(Default::default()),
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+            )
+        })
+        .collect();
+    access(
+        &json!({"op":"write","kind":"pending","value":{"hold":true},"revision":0,"handle":handle}),
+        &key,
+    )
+    .unwrap();
+    access(&json!({"op":"scan","handle":handle,"prior":prior,"blocks":blocks,"value":{"height":419201},"revision":0}),&key).unwrap();
+    let mut rewind = json!({"op":"rewind","handle":handle,"height":419200,"revision":0,"value":{"height":419200}});
+    assert!(access(&rewind, &key).is_err());
+    access(&json!({"op":"close","handle":handle}), &key).unwrap();
+    req["op"] = json!("open");
+    let reopened = access(&req, &key).unwrap();
+    assert_eq!(reopened["scanned"], 419201);
+    let handle = reopened["handle"].clone();
+    rewind["handle"] = handle.clone();
+    rewind["revision"] = json!(1);
+    assert_eq!(access(&rewind, &key).unwrap()["scanned"], 419200);
+    let rescan = json!({"op":"rewind","handle":handle,"height":null,"revision":2,"value":null});
+    assert_eq!(
+        access(&rescan, &key).unwrap()["scanned"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        access(&json!({"op":"read","kind":"pending","handle":handle}), &key).unwrap()["value"],
+        json!({"hold":true})
+    );
+    access(&json!({"op":"close","handle":handle}), &key).unwrap();
+}
+
+#[cfg(feature = "ironwood-tx-build")]
+#[test]
+fn deletion_is_fenced_and_scoped_to_one_wallet() {
+    use serde_json::json;
+    use zcash_ffi::wallet_db::access;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("zcash");
+    std::fs::create_dir(&root).unwrap();
+    let key = [23; 32];
+    let file = root.join("fixture.db");
+    let sibling = root.join("another.db");
+    let delete = json!({"op":"delete","wallet":"fixture","path":file});
+    let req = json!({"op":"create","path":file,"wallet":"fixture","network":"main","fingerprint":"fixture-account"});
+    let handle = access(&req, &key).unwrap()["handle"].clone();
+    assert!(access(&delete, &key).is_err());
+    access(&json!({"op":"close","handle":handle}), &key).unwrap();
+    std::fs::write(&sibling, b"another wallet").unwrap();
+    assert!(access(
+        &json!({"op":"delete","wallet":"fixture","path":sibling}),
+        &key
+    )
+    .is_err());
+    for ext in ["-wal", "-shm", "-journal"] {
+        std::fs::write(root.join(format!("fixture.db{ext}")), b"data").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        let link = root.join("fixture.db-shm");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&sibling, &link).unwrap();
+        assert!(access(&delete, &key).is_err());
+        assert!(file.exists());
+        std::fs::remove_file(link).unwrap();
+    }
+    access(&delete, &[0; 32]).unwrap();
+    access(&delete, &[0; 32]).unwrap();
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+    assert_eq!(std::fs::read(sibling).unwrap(), b"another wallet");
+}
+
+#[cfg(feature = "ironwood-tx-build")]
+#[test]
+fn a_displaced_or_truncated_database_revokes_cached_access() {
+    use serde_json::json;
+    use zcash_ffi::wallet_db::access;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("wallet.db");
+    let key = [5; 32];
+    let req = json!({"op":"create","path":file,"wallet":"fixture","network":"main","fingerprint":"fixture-account"});
+    let handle = access(&req, &key).unwrap()["handle"].clone();
+    let read = json!({"op":"read","handle":handle,"kind":"pending"});
+    access(&read, &key).unwrap();
+    #[cfg(unix)]
+    {
+        let old = dir.path().join("old");
+        std::fs::rename(&file, &old).unwrap();
+        std::fs::copy(&old, &file).unwrap();
+        assert!(access(&read, &key).is_err());
+        std::fs::rename(&old, &file).unwrap();
+    }
+    std::fs::write(file, b"interrupted write").unwrap();
+    assert!(access(&read, &key).is_err());
+    access(&json!({"op":"close","handle":handle}), &key).unwrap();
+}
+
+#[cfg(feature = "ironwood-tx-build")]
+#[test]
+fn a_staged_regtest_wallet_uses_the_bridges_testnet_ufvk_encoding() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use zcash_ffi::wallet_db::access;
+    use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_protocol::consensus::TestNetwork;
+    let dir = tempfile::tempdir().unwrap();
+    let key = [12; 32];
+    let ufvk = UnifiedSpendingKey::from_seed(&TestNetwork, &[42; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key()
+        .encode(&TestNetwork)
+        .unwrap();
+    let fingerprint = hex::encode(Sha256::digest(format!(
+        "zcash-account-fingerprint-v1\0regtest\0{}\0{ufvk}",
+        0
+    )));
+    let mut req = json!({"op":"create","path":dir.path().join("wallet.db"),"wallet":"fixture","network":"regtest","fingerprint":fingerprint,"regtest_nu63_activation_height":30});
+    let handle = access(&req, &key).unwrap()["handle"].clone();
+    access(&json!({"op":"initialize","handle":handle,"ufvk":ufvk,"birthday":{"height":0,"hash":"00".repeat(32)}}),&key).unwrap();
+    access(&json!({"op":"close","handle":handle}), &key).unwrap();
+    req["op"] = json!("open");
+    let mut wrong = req.clone();
+    wrong["regtest_nu63_activation_height"] = json!(40);
+    assert!(access(&wrong, &key).is_err());
+    let reopened = access(&req, &key).unwrap();
+    assert_eq!(reopened["birthday"], 1);
+    access(&json!({"op":"close","handle":reopened["handle"]}), &key).unwrap();
+}

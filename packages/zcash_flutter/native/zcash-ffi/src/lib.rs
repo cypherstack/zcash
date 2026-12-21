@@ -35,6 +35,15 @@ use zcash_script::script::{self, Evaluable};
 use zcash_transparent::address::TransparentAddress;
 use zip32::{AccountId, DiversifierIndex};
 
+#[cfg(all(feature = "ironwood-tx-build", target_vendor = "apple"))]
+mod backup;
+#[cfg(feature = "ironwood-tx-build")]
+pub mod wallet_db;
+#[cfg(feature = "ironwood-tx-build")]
+mod wallet_delivery;
+#[cfg(feature = "ironwood-tx-build")]
+pub mod wallet_recovery;
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FFI_RESULT_VERSION: u64 = 1;
 const SCAN_INPUT_VERSION: u64 = 1;
@@ -68,6 +77,7 @@ pub extern "C" fn zcash_ffi_capabilities() -> *mut c_char {
                 "ironwood_transaction_build": IRONWOOD_TX_BUILD_STATUS,
                 "zip318_scheduling": IRONWOOD_TX_BUILD_STATUS,
                 "zip318_engine": IRONWOOD_TX_BUILD_STATUS,
+                "encrypted_wallet_db": IRONWOOD_TX_BUILD_STATUS,
                 "transaction_rules": IRONWOOD_TX_BUILD_STATUS,
                 "memo_read": "supported",
             }
@@ -815,8 +825,16 @@ fn scan_compact_blocks_json(
                 &scanning_keys,
                 &spend_ids,
                 prior_meta.as_ref(),
+                |_| Ok(None),
             ),
-            _ => scan_block(net, block, &scanning_keys, &spend_ids, prior_meta.as_ref()),
+            _ => scan_block(
+                net,
+                block,
+                &scanning_keys,
+                &spend_ids,
+                prior_meta.as_ref(),
+                |_| Ok(None),
+            ),
         }
         .map_err(|e: ScanBlockError<std::convert::Infallible>| match e {
             ScanBlockError::Scan(e) => {
@@ -3902,3 +3920,36 @@ fn branch_id_label(branch: BranchId) -> &'static str {
 
 #[cfg(test)]
 mod tests;
+
+/// # Safety
+/// The request must be a terminated UTF-8 string and the key must point to
+/// 32 readable bytes for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn zcash_ffi_wallet_db(
+    request: *const c_char,
+    key: *const u8,
+) -> *mut c_char {
+    ffi_guard(panic_json, || {
+        #[cfg(feature = "ironwood-tx-build")]
+        {
+            let response = c_str_to_str(request)
+                .ok()
+                .and_then(|v| serde_json::from_str::<Value>(v).ok())
+                .zip(unsafe { key.cast::<[u8; 32]>().as_ref() })
+                .and_then(|(req, k)| match req["op"].as_str()? {
+                    "delivery" => wallet_delivery::dispatch(&req).ok(),
+                    "migration" => zip318::plan_zip318_migration_json(&req).ok(),
+                    _ => wallet_db::access(&req, k).ok(),
+                });
+            match response {
+                Some(info) => json_success(info),
+                None => json_err("wallet_unavailable", "Unable to access encrypted wallet"),
+            }
+        }
+        #[cfg(not(feature = "ironwood-tx-build"))]
+        {
+            let _ = (request, key);
+            json_err("feature_disabled", "Wallet storage unavailable")
+        }
+    })
+}

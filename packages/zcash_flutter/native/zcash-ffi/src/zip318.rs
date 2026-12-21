@@ -10,8 +10,10 @@
 
 mod fees;
 mod lifecycle;
+#[cfg(test)]
 mod prover;
 mod spacing;
+#[cfg(test)]
 mod storage;
 
 use super::ironwood_build::{
@@ -578,6 +580,21 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    #[test]
+    fn migration_cannot_use_a_detached_projection_as_spending_authority() {
+        let spends = notes_in_one_tree(&[1_015_000]);
+        let preview = plan_zip318_migration_json(&json!({
+            "engine":"preview","network":"regtest","tip_height":1000,
+            "note_values":[1_015_000],"nullifiers":[spends[0]["nullifier"]]
+        })).unwrap();
+        let detached = json!({
+            "engine":"commit","network":"regtest","tip_height":1000,
+            "ticket":preview["ticket"],"seed":SEED_HEX,"orchard_spends":spends,
+            "handle":"revoked"
+        });
+        assert!(plan_zip318_migration_json(&detached).is_err());
     }
 
     #[test]

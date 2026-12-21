@@ -17,6 +17,12 @@ name = "zcash-ffi"
 path = "src/main.rs"
 
 [dependencies]
+sha2 = "0.10"
+schemerz = "0.3"
+schemerz-rusqlite = "0.371"
+uuid = "1"
+rusqlite = { version = "0.37", features = ["bundled-sqlcipher"] }
+zcash_client_sqlite = { version = "0.24", default-features = false, features = ["orchard", "transparent-inputs"] }
 serde_json = "1"
 base64 = "0.22"
 prost = "0.14"
@@ -123,8 +129,19 @@ ironwood-tx-build = [
 ]
 
 [dev-dependencies]
+tempfile = "3"
+zcash_client_sqlite = { version = "0.24", default-features = false, features = ["orchard", "transparent-inputs", "test-dependencies"] }
 sapling = { package = "sapling-crypto", version = "0.10" }
 zcash_client_backend = { version = "0.26.0", features = ["orchard", "test-dependencies"] }
 orchard = { version = "0.17.0", features = ["test-dependencies"] }
 zcash_note_encryption = "0.5.1"
 rand = "0.10"
+
+[target.'cfg(any(target_os = "android", target_os = "windows"))'.dependencies]
+rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+core-foundation-sys = "0.8.7"
+
+[patch.crates-io]
+zcash_client_sqlite = { path = "vendor/zcash_client_sqlite" }
