@@ -446,17 +446,6 @@ const POOL_SAPLING: usize = 0;
 const POOL_ORCHARD: usize = 1;
 const POOL_IRONWOOD: usize = 2;
 
-#[cfg(any(
-    feature = "orchard-note-discovery",
-    feature = "ironwood-note-discovery"
-))]
-fn spend_pool_index(pool: &str) -> usize {
-    SPEND_POOLS
-        .iter()
-        .position(|candidate| *candidate == pool)
-        .unwrap_or(POOL_SAPLING)
-}
-
 type WatchedNullifiers = [HashSet<[u8; 32]>; 3];
 
 fn parse_watched_nullifiers(payload: &Value) -> Result<WatchedNullifiers, ScannerError> {
@@ -496,11 +485,13 @@ fn parse_watched_nullifiers(payload: &Value) -> Result<WatchedNullifiers, Scanne
     Ok(watched)
 }
 
+/// Scanner-marked commitments and the corresponding wallet positions and note indices.
 #[cfg(any(
+    feature = "sapling-spend-build",
     feature = "orchard-note-discovery",
     feature = "ironwood-note-discovery"
 ))]
-type PoolWitnessCollectors = (Vec<[u8; 32]>, Vec<([u8; 32], usize)>);
+type PoolWitnessCollectors<H> = (Vec<(H, bool)>, Vec<(u64, usize)>);
 
 /// The witnesses of the notes a scan found, by note index, the witnesses it
 /// was given to advance, by their caller's id, and the root of the tree
@@ -741,6 +732,8 @@ fn scan_compact_blocks_json(
     type AccountId = u32;
     let scanning_keys: ScanningKeys<AccountId, (AccountId, zip32::Scope)> =
         ScanningKeys::from_account_ufvks(std::iter::once((0u32, ufvk)));
+    // ScannedBundles only lists unlinked nullifiers. Keep this empty so that
+    // every spend retains its original per-pool index until we match it below.
     let spend_ids = SpendIdentifiers::<AccountId>::empty();
     let mut prior_meta: Option<BlockMetadata> = None;
     let mut notes = Vec::new();
@@ -753,26 +746,24 @@ fn scan_compact_blocks_json(
     let mut total_orchard_actions: u64 = 0;
     let mut total_ironwood_actions: u64 = 0;
     #[cfg(feature = "sapling-spend-build")]
-    let mut sapling_cmu_stream: Vec<[u8; 32]> = Vec::new();
-    #[cfg(feature = "sapling-spend-build")]
-    // A discovered note's commitment, its position in the tree, and its
-    // index among the notes. Two notes can share a commitment (a sender
-    // chooses rcm), so a witness is matched to its note by position.
-    let mut discovered_sapling: Vec<([u8; 32], u64, usize)> = Vec::new();
+    let (mut sapling_cmu_stream, mut discovered_sapling): PoolWitnessCollectors<sapling::Node> =
+        Default::default();
     #[cfg(any(
         feature = "orchard-note-discovery",
         feature = "ironwood-note-discovery"
     ))]
     #[allow(unused_mut)]
-    let (mut orchard_cmx_stream, mut discovered_orchard): PoolWitnessCollectors =
-        (Vec::new(), Vec::new());
+    let (mut orchard_cmx_stream, mut discovered_orchard): PoolWitnessCollectors<
+        orchard::tree::MerkleHashOrchard,
+    > = Default::default();
     #[cfg(any(
         feature = "orchard-note-discovery",
         feature = "ironwood-note-discovery"
     ))]
     #[allow(unused_mut)]
-    let (mut ironwood_cmx_stream, mut discovered_ironwood): PoolWitnessCollectors =
-        (Vec::new(), Vec::new());
+    let (mut ironwood_cmx_stream, mut discovered_ironwood): PoolWitnessCollectors<
+        orchard::tree::MerkleHashOrchard,
+    > = Default::default();
 
     for (block_index, block_value) in blocks.iter().enumerate() {
         let declared_height = block_value.get("height").and_then(Value::as_u64);
@@ -800,101 +791,10 @@ fn scan_compact_blocks_json(
             ScannerError::new("invalid_protobuf", "invalid compact block protobuf")
                 .at_block(block_index, declared_height)
         })?;
-        check_compact_block_fields(&block).map_err(|message| {
+        check_compact_block_fields(&block, include_orchard_witnesses).map_err(|message| {
             ScannerError::new("invalid_protobuf", message).at_block(block_index, declared_height)
         })?;
-        let block_orchard_actions: u64 = block.vtx.iter().map(|tx| tx.actions.len() as u64).sum();
-        let block_orchard_tree_size = block
-            .chain_metadata
-            .as_ref()
-            .map(|meta| meta.orchard_commitment_tree_size);
-        let block_ironwood_actions: u64 = block
-            .vtx
-            .iter()
-            .map(|tx| tx.ironwood_actions.len() as u64)
-            .sum();
-        let block_ironwood_tree_size = block
-            .chain_metadata
-            .as_ref()
-            .map(|meta| meta.ironwood_commitment_tree_size);
-        #[cfg(feature = "sapling-spend-build")]
-        if include_sapling_witnesses {
-            for tx in &block.vtx {
-                for out in &tx.outputs {
-                    // 32 bytes: check_compact_block_fields refused any other length.
-                    let mut cmu = [0u8; 32];
-                    cmu.copy_from_slice(&out.cmu);
-                    sapling_cmu_stream.push(cmu);
-                }
-            }
-        }
-        #[cfg(any(
-            feature = "orchard-note-discovery",
-            feature = "ironwood-note-discovery"
-        ))]
-        if include_orchard_witnesses {
-            for tx in &block.vtx {
-                for (actions, stream) in [
-                    (&tx.actions, &mut orchard_cmx_stream),
-                    (&tx.ironwood_actions, &mut ironwood_cmx_stream),
-                ] {
-                    for action in actions.iter() {
-                        if action.cmx.len() != 32 {
-                            return Err(ScannerError::new(
-                                "invalid_protobuf",
-                                "compact block has a malformed action commitment",
-                            )
-                            .at_block(block_index, declared_height));
-                        }
-                        let mut cmx = [0u8; 32];
-                        cmx.copy_from_slice(&action.cmx);
-                        stream.push(cmx);
-                    }
-                }
-            }
-        }
-        let mut block_spends: Vec<(String, usize, usize, [u8; 32])> = Vec::new();
-        if watched.iter().any(|pool| !pool.is_empty()) {
-            for tx in &block.vtx {
-                // Protocol byte order, the reverse of the txid an RPC or explorer displays.
-                let txid = hex::encode(&tx.txid);
-                for (pool, pool_nullifiers) in [
-                    (
-                        POOL_SAPLING,
-                        tx.spends
-                            .iter()
-                            .map(|s| s.nf.as_slice())
-                            .collect::<Vec<_>>(),
-                    ),
-                    (
-                        POOL_ORCHARD,
-                        tx.actions
-                            .iter()
-                            .map(|a| a.nullifier.as_slice())
-                            .collect::<Vec<_>>(),
-                    ),
-                    (
-                        POOL_IRONWOOD,
-                        tx.ironwood_actions
-                            .iter()
-                            .map(|a| a.nullifier.as_slice())
-                            .collect::<Vec<_>>(),
-                    ),
-                ] {
-                    if watched[pool].is_empty() {
-                        continue;
-                    }
-                    for (index, nullifier) in pool_nullifiers.into_iter().enumerate() {
-                        let Ok(nullifier) = <[u8; 32]>::try_from(nullifier) else {
-                            continue;
-                        };
-                        if watched[pool].contains(&nullifier) {
-                            block_spends.push((txid.clone(), pool, index, nullifier));
-                        }
-                    }
-                }
-            }
-        }
+        let metadata = block.chain_metadata;
         let scanned = match net_type {
             NetworkType::Regtest => scan_block(
                 &staged_regtest::params(None),
@@ -925,8 +825,75 @@ fn scan_compact_blocks_json(
         })?;
         let height = u64::from(u32::from(scanned.height()));
 
+        let (sapling, orchard, ironwood) =
+            (scanned.sapling(), scanned.orchard(), scanned.ironwood());
+        let block_orchard_actions = orchard.commitments().len() as u64;
+        let block_ironwood_actions = ironwood.commitments().len() as u64;
+        #[cfg(feature = "sapling-spend-build")]
+        if include_sapling_witnesses {
+            sapling_cmu_stream.extend(
+                sapling
+                    .commitments()
+                    .iter()
+                    .map(|(node, retention)| (*node, retention.is_marked())),
+            );
+        }
+        #[cfg(any(
+            feature = "orchard-note-discovery",
+            feature = "ironwood-note-discovery"
+        ))]
+        if include_orchard_witnesses {
+            orchard_cmx_stream.extend(
+                orchard
+                    .commitments()
+                    .iter()
+                    .map(|(node, retention)| (*node, retention.is_marked())),
+            );
+            ironwood_cmx_stream.extend(
+                ironwood
+                    .commitments()
+                    .iter()
+                    .map(|(node, retention)| (*node, retention.is_marked())),
+            );
+        }
+
+        // Each pool has one entry per transaction, including empty bundles.
+        // Match before adding notes from this block, as only earlier blocks can be spent.
+        if watched.iter().any(|pool| !pool.is_empty()) {
+            for (((_, txid, sapling), (_, _, orchard)), (_, _, ironwood)) in sapling
+                .nullifier_map()
+                .iter()
+                .zip(orchard.nullifier_map())
+                .zip(ironwood.nullifier_map())
+            {
+                let mut observe = |pool: usize, index: usize, nullifier: [u8; 32]| {
+                    if watched[pool].contains(&nullifier) {
+                        spends.push(json!({
+                            "height": height,
+                            "tx": hex::encode(txid.as_ref()),
+                            "pool": SPEND_POOLS[pool],
+                            "nullifier": hex::encode(nullifier),
+                            "index": index,
+                            "note_index": discovered_nullifiers[pool].get(&nullifier),
+                        }));
+                    }
+                };
+                for (index, nf) in sapling.iter().enumerate() {
+                    observe(POOL_SAPLING, index, nf.0);
+                }
+                for (pool, actions) in [(POOL_ORCHARD, orchard), (POOL_IRONWOOD, ironwood)] {
+                    for (index, nf) in actions.iter().enumerate() {
+                        observe(pool, index, nf.to_bytes());
+                    }
+                }
+            }
+        }
+
         let mut block_notes: u64 = 0;
-        let mut block_discovered: Vec<(usize, [u8; 32], usize)> = Vec::new();
+        let mut watch = |pool: usize, nullifier, note_idx| {
+            watched[pool].insert(nullifier);
+            discovered_nullifiers[pool].insert(nullifier, note_idx);
+        };
         for tx in scanned.transactions() {
             let txid = hex::encode(tx.txid().as_ref());
             for output in tx.sapling_outputs() {
@@ -938,7 +905,7 @@ fn scan_compact_blocks_json(
                 let commitment_position = u64::from(output.note_commitment_tree_position());
                 let note_idx = notes.len();
                 if let Some(bytes) = nullifier_bytes {
-                    block_discovered.push((POOL_SAPLING, bytes, note_idx));
+                    watch(POOL_SAPLING, bytes, note_idx);
                 }
                 notes.push(json!({
                     "height": height,
@@ -952,11 +919,7 @@ fn scan_compact_blocks_json(
                 }));
                 #[cfg(feature = "sapling-spend-build")]
                 if include_sapling_witnesses {
-                    discovered_sapling.push((
-                        output.note().cmu().to_bytes(),
-                        commitment_position,
-                        note_idx,
-                    ));
+                    discovered_sapling.push((commitment_position, note_idx));
                     let recipient = encode_payment_address(
                         zcash_address::constants::hrp_sapling_payment_address(net_type),
                         &output.note().recipient(),
@@ -980,119 +943,68 @@ fn scan_compact_blocks_json(
                 #[cfg(not(feature = "sapling-spend-build"))]
                 let _ = note_idx;
             }
-            #[cfg(feature = "orchard-note-discovery")]
-            for output in tx.orchard_outputs() {
-                let (note, value_pool) = output.note();
-                let value = note.value().inner();
-                total_value = total_value.saturating_add(value);
-                block_notes += 1;
-                let nullifier_bytes = output.nf().map(|nf| (*nf).to_bytes());
-                let nullifier = nullifier_bytes.map(hex::encode);
-                let commitment_position = u64::from(output.note_commitment_tree_position());
-                let note_idx = notes.len();
-                let pool_label = orchard_value_pool_label(*value_pool);
-                if let Some(bytes) = nullifier_bytes {
-                    block_discovered.push((spend_pool_index(pool_label), bytes, note_idx));
-                }
-                notes.push(json!({
-                    "height": height,
-                    "tx": txid,
-                    "output": output.index(),
-                    "value": value,
-                    "pool": pool_label,
-                    "nullifier": nullifier,
-                    "commitment_position": commitment_position,
-                    "is_change": output.is_change(),
-                }));
-                if include_orchard_witnesses {
-                    discovered_orchard.push((
-                        orchard::note::ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
-                        note_idx,
-                    ));
-                    if let Some(obj) = notes[note_idx].as_object_mut() {
-                        obj.insert(
-                            "recipient".to_string(),
-                            json!(encode_orchard_receiver_ua(net_type, &note.recipient())),
-                        );
-                        obj.insert(
-                            "rseed".to_string(),
-                            json!(hex::encode(note.rseed().as_bytes())),
-                        );
-                        obj.insert("rho".to_string(), json!(hex::encode(note.rho().to_bytes())));
-                        obj.insert(
-                            "note_version".to_string(),
-                            json!(match note.version() {
-                                orchard::note::NoteVersion::V2 => "v2",
-                                orchard::note::NoteVersion::V3 => "v3",
-                            }),
-                        );
+            #[cfg(any(
+                feature = "orchard-note-discovery",
+                feature = "ironwood-note-discovery"
+            ))]
+            for (pool, outputs, discovered) in [
+                #[cfg(feature = "orchard-note-discovery")]
+                (POOL_ORCHARD, tx.orchard_outputs(), &mut discovered_orchard),
+                #[cfg(feature = "ironwood-note-discovery")]
+                (
+                    POOL_IRONWOOD,
+                    tx.ironwood_outputs(),
+                    &mut discovered_ironwood,
+                ),
+            ] {
+                for output in outputs {
+                    let (note, _) = output.note();
+                    let value = note.value().inner();
+                    total_value = total_value.saturating_add(value);
+                    block_notes += 1;
+                    let nullifier_bytes = output.nf().map(|nf| (*nf).to_bytes());
+                    let nullifier = nullifier_bytes.map(hex::encode);
+                    let commitment_position = u64::from(output.note_commitment_tree_position());
+                    let note_idx = notes.len();
+                    if let Some(bytes) = nullifier_bytes {
+                        watch(pool, bytes, note_idx);
+                    }
+                    notes.push(json!({
+                        "height": height,
+                        "tx": txid,
+                        "output": output.index(),
+                        "value": value,
+                        "pool": SPEND_POOLS[pool],
+                        "nullifier": nullifier,
+                        "commitment_position": commitment_position,
+                        "is_change": output.is_change(),
+                    }));
+                    if include_orchard_witnesses {
+                        discovered.push((commitment_position, note_idx));
+                        if let Some(obj) = notes[note_idx].as_object_mut() {
+                            obj.insert(
+                                "recipient".to_string(),
+                                json!(encode_orchard_receiver_ua(net_type, &note.recipient())),
+                            );
+                            obj.insert(
+                                "rseed".to_string(),
+                                json!(hex::encode(note.rseed().as_bytes())),
+                            );
+                            obj.insert(
+                                "rho".to_string(),
+                                json!(hex::encode(note.rho().to_bytes())),
+                            );
+                            obj.insert(
+                                "note_version".to_string(),
+                                json!(match note.version() {
+                                    orchard::note::NoteVersion::V2 => "v2",
+                                    orchard::note::NoteVersion::V3 => "v3",
+                                }),
+                            );
+                        }
                     }
                 }
             }
-            #[cfg(feature = "ironwood-note-discovery")]
-            for output in tx.ironwood_outputs() {
-                let (note, value_pool) = output.note();
-                let value = note.value().inner();
-                total_value = total_value.saturating_add(value);
-                block_notes += 1;
-                let nullifier_bytes = output.nf().map(|nf| (*nf).to_bytes());
-                let nullifier = nullifier_bytes.map(hex::encode);
-                let commitment_position = u64::from(output.note_commitment_tree_position());
-                let note_idx = notes.len();
-                let pool_label = orchard_value_pool_label(*value_pool);
-                if let Some(bytes) = nullifier_bytes {
-                    block_discovered.push((spend_pool_index(pool_label), bytes, note_idx));
-                }
-                notes.push(json!({
-                    "height": height,
-                    "tx": txid,
-                    "output": output.index(),
-                    "value": value,
-                    "pool": pool_label,
-                    "nullifier": nullifier,
-                    "commitment_position": commitment_position,
-                    "is_change": output.is_change(),
-                }));
-                if include_orchard_witnesses {
-                    discovered_ironwood.push((
-                        orchard::note::ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
-                        note_idx,
-                    ));
-                    if let Some(obj) = notes[note_idx].as_object_mut() {
-                        obj.insert(
-                            "recipient".to_string(),
-                            json!(encode_orchard_receiver_ua(net_type, &note.recipient())),
-                        );
-                        obj.insert(
-                            "rseed".to_string(),
-                            json!(hex::encode(note.rseed().as_bytes())),
-                        );
-                        obj.insert("rho".to_string(), json!(hex::encode(note.rho().to_bytes())));
-                        obj.insert(
-                            "note_version".to_string(),
-                            json!(match note.version() {
-                                orchard::note::NoteVersion::V2 => "v2",
-                                orchard::note::NoteVersion::V3 => "v3",
-                            }),
-                        );
-                    }
-                }
-            }
-        }
-
-        for (txid, pool, index, nullifier) in block_spends {
-            spends.push(json!({
-                "height": height,
-                "tx": txid,
-                "pool": SPEND_POOLS[pool],
-                "nullifier": hex::encode(nullifier),
-                "index": index,
-                "note_index": discovered_nullifiers[pool].get(&nullifier),
-            }));
-        }
-        for (pool, nullifier, note_idx) in block_discovered {
-            watched[pool].insert(nullifier);
-            discovered_nullifiers[pool].insert(nullifier, note_idx);
         }
 
         match prev_height {
@@ -1112,9 +1024,9 @@ fn scan_compact_blocks_json(
             "category": if block_notes > 0 { "notes_found" } else { "empty" },
             "notes": block_notes,
             "orchard_actions": block_orchard_actions,
-            "orchard_commitment_tree_size": block_orchard_tree_size,
+            "orchard_commitment_tree_size": metadata.as_ref().map(|m| m.orchard_commitment_tree_size),
             "ironwood_actions": block_ironwood_actions,
-            "ironwood_commitment_tree_size": block_ironwood_tree_size,
+            "ironwood_commitment_tree_size": metadata.as_ref().map(|m| m.ironwood_commitment_tree_size),
         }));
 
         prior_meta = Some(scanned.to_block_metadata());
@@ -1127,35 +1039,17 @@ fn scan_compact_blocks_json(
 
     #[cfg(feature = "sapling-spend-build")]
     let sapling_anchor = if include_sapling_witnesses {
-        use sapling::CommitmentTree;
-        let initial_tree = match payload
-            .get("prior_sapling_frontier")
-            .and_then(Value::as_str)
-        {
-            Some(hex_str) => {
-                let bytes = hex::decode(hex_str.trim()).map_err(|_| {
-                    ScannerError::new(
-                        "invalid_prior_frontier",
-                        "prior_sapling_frontier is not valid hex",
-                    )
-                })?;
-                let tree: CommitmentTree = read_frontier(&bytes).map_err(|_| {
-                    ScannerError::new(
-                        "invalid_prior_frontier",
-                        "prior_sapling_frontier is not a valid Sapling commitment tree",
-                    )
-                })?;
-                tree
-            }
-            None => CommitmentTree::empty(),
-        };
-        let (witnesses, advanced, anchor) = build_sapling_witnesses(
-            initial_tree,
-            &sapling_cmu_stream,
-            &discovered_sapling,
-            &tracked_sapling,
-            roots_sapling.as_deref(),
-        )?;
+        let (witnesses, advanced, anchor) =
+            build_witnesses::<_, { sapling::NOTE_COMMITMENT_TREE_DEPTH }>(
+                payload
+                    .get("prior_sapling_frontier")
+                    .and_then(Value::as_str),
+                "prior_sapling_frontier",
+                &sapling_cmu_stream,
+                &discovered_sapling,
+                &tracked_sapling,
+                roots_sapling.as_deref(),
+            )?;
         for (idx, witness_hex) in witnesses {
             if let Some(obj) = notes[idx].as_object_mut() {
                 obj.insert("witness".to_string(), json!(witness_hex));
@@ -1194,14 +1088,15 @@ fn scan_compact_blocks_json(
             ),
         ] {
             let prior = payload.get(frontier_field).and_then(Value::as_str);
-            let (witnesses, advanced, anchor) = build_orchard_family_witnesses(
-                prior,
-                frontier_field,
-                stream,
-                discovered,
-                tracked,
-                roots.as_deref(),
-            )?;
+            let (witnesses, advanced, anchor) =
+                build_witnesses::<_, { orchard::NOTE_COMMITMENT_TREE_DEPTH as u8 }>(
+                    prior,
+                    frontier_field,
+                    stream,
+                    discovered,
+                    tracked,
+                    roots.as_deref(),
+                )?;
             for (idx, witness_hex) in witnesses {
                 if let Some(obj) = notes[idx].as_object_mut() {
                     obj.insert("witness".to_string(), json!(witness_hex));
@@ -1258,30 +1153,28 @@ fn encode_orchard_receiver_ua(network: NetworkType, recipient: &orchard::Address
 }
 
 #[cfg(any(
+    feature = "sapling-spend-build",
     feature = "orchard-note-discovery",
     feature = "ironwood-note-discovery"
 ))]
-fn build_orchard_family_witnesses(
+fn build_witnesses<H, const DEPTH: u8>(
     prior_frontier: Option<&str>,
     frontier_field: &str,
-    cmx_stream: &[[u8; 32]],
-    discovered: &[([u8; 32], usize)],
+    stream: &[(H, bool)],
+    discovered: &[(u64, usize)],
     carried: &[(String, String)],
     subtree_roots: Option<&[[u8; 32]]>,
-) -> Result<WitnessExport, ScannerError> {
-    use incrementalmerkletree::witness::IncrementalWitness;
-    use orchard::tree::MerkleHashOrchard;
-    use zcash_primitives::merkle_tree::{
-        read_commitment_tree, read_incremental_witness, write_incremental_witness,
-    };
-
-    const DEPTH: u8 = orchard::NOTE_COMMITMENT_TREE_DEPTH as u8;
-    const EMPTY_TREE: [u8; 3] = [0, 0, 0];
+) -> Result<WitnessExport, ScannerError>
+where
+    H: incrementalmerkletree::Hashable + zcash_primitives::merkle_tree::HashSer + Copy + PartialEq,
+{
+    use incrementalmerkletree::{frontier::CommitmentTree, witness::IncrementalWitness};
+    use zcash_primitives::merkle_tree::{read_incremental_witness, write_incremental_witness};
 
     fn witness_err() -> ScannerError {
         ScannerError::new(
             "witness_build_failed",
-            "could not build an Orchard-family note-commitment witness",
+            "could not build a note commitment witness",
         )
     }
 
@@ -1293,24 +1186,23 @@ fn build_orchard_family_witnesses(
                     &format!("{frontier_field} is not valid hex"),
                 )
             })?;
-            read_frontier::<MerkleHashOrchard, DEPTH>(&bytes).map_err(|_| {
+            read_frontier::<H, DEPTH>(&bytes).map_err(|_| {
                 ScannerError::new(
                     "invalid_prior_frontier",
                     &format!("{frontier_field} is not a valid note commitment tree"),
                 )
             })?
         }
-        None => read_commitment_tree::<MerkleHashOrchard, _, DEPTH>(&EMPTY_TREE[..])
-            .map_err(|_| witness_err())?,
+        None => CommitmentTree::empty(),
     };
 
     let shards = subtree_roots
         .map(|roots| {
             let roots = roots
                 .iter()
-                .map(|root| Option::<MerkleHashOrchard>::from(MerkleHashOrchard::from_bytes(root)))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| {
+                .map(|root| H::read(&root[..]))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| {
                     ScannerError::new(
                         "invalid_subtree_roots",
                         "a subtree root is not a note commitment tree node",
@@ -1324,19 +1216,17 @@ fn build_orchard_family_witnesses(
     // A witness from an earlier scan continues here only if that scan ended
     // on the tree this one starts from, or on the end of its note's subtree
     // when the roots of the subtrees after it are given.
-    let mut advancing: Vec<IncrementalWitness<MerkleHashOrchard, DEPTH>> =
-        Vec::with_capacity(carried.len());
+    let mut advancing: Vec<IncrementalWitness<H, DEPTH>> = Vec::with_capacity(carried.len());
     for (_, witness_hex) in carried {
-        let mut witness: IncrementalWitness<MerkleHashOrchard, DEPTH> =
-            hex::decode(witness_hex.trim())
-                .ok()
-                .and_then(|bytes| read_incremental_witness(&bytes[..]).ok())
-                .ok_or_else(|| {
-                    ScannerError::new(
-                        "invalid_tracked_witnesses",
-                        "a tracked witness is not a valid note commitment witness",
-                    )
-                })?;
+        let mut witness: IncrementalWitness<H, DEPTH> = hex::decode(witness_hex.trim())
+            .ok()
+            .and_then(|bytes| read_incremental_witness(&bytes[..]).ok())
+            .ok_or_else(|| {
+                ScannerError::new(
+                    "invalid_tracked_witnesses",
+                    "a tracked witness is not a valid note commitment witness",
+                )
+            })?;
         if witness.root() != tree.root() {
             witness = match &shards {
                 Some(shards) => shards
@@ -1354,151 +1244,45 @@ fn build_orchard_family_witnesses(
     }
 
     let mut tracked = Vec::with_capacity(discovered.len());
-    for cmx in cmx_stream {
-        let leaf = Option::<MerkleHashOrchard>::from(MerkleHashOrchard::from_bytes(cmx))
-            .ok_or_else(witness_err)?;
+    for &(leaf, marked) in stream {
         for witness in advancing.iter_mut() {
             IncrementalWitness::append(witness, leaf).map_err(|_| witness_err())?;
         }
         for (_, witness) in tracked.iter_mut() {
             IncrementalWitness::append(witness, leaf).map_err(|_| witness_err())?;
         }
-        tree.append(leaf).map_err(|_| witness_err())?;
-        if let Some((_, idx)) = discovered
-            .iter()
-            .find(|(discovered_cmx, _)| discovered_cmx == cmx)
-        {
-            let witness = IncrementalWitness::from_tree(tree.clone()).ok_or_else(witness_err)?;
-            tracked.push((*idx, witness));
-        }
-    }
-
-    let anchor = if tree.size() == 0 {
-        None
-    } else {
-        Some(hex::encode(tree.root().to_bytes()))
-    };
-    let mut out = Vec::with_capacity(tracked.len());
-    for (idx, witness) in &tracked {
-        let mut buf = Vec::new();
-        write_incremental_witness(witness, &mut buf).map_err(|_| witness_err())?;
-        out.push((*idx, hex::encode(buf)));
-    }
-    let mut advanced = Vec::with_capacity(advancing.len());
-    for ((id, _), witness) in carried.iter().zip(&advancing) {
-        let mut buf = Vec::new();
-        write_incremental_witness(witness, &mut buf).map_err(|_| witness_err())?;
-        advanced.push((id.clone(), hex::encode(buf)));
-    }
-    Ok((out, advanced, anchor))
-}
-
-#[cfg(feature = "sapling-spend-build")]
-fn build_sapling_witnesses(
-    mut tree: sapling::CommitmentTree,
-    cmu_stream: &[[u8; 32]],
-    discovered: &[([u8; 32], u64, usize)],
-    carried: &[(String, String)],
-    subtree_roots: Option<&[[u8; 32]]>,
-) -> Result<WitnessExport, ScannerError> {
-    use sapling::{IncrementalWitness, Node};
-    use zcash_primitives::merkle_tree::{read_incremental_witness, write_incremental_witness};
-
-    fn witness_err() -> ScannerError {
-        ScannerError::new(
-            "witness_build_failed",
-            "could not build a Sapling note-commitment witness",
-        )
-    }
-
-    let shards = subtree_roots
-        .map(|roots| {
-            let roots = roots
-                .iter()
-                .map(|root| Option::<Node>::from(Node::from_bytes(*root)))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| {
-                    ScannerError::new(
-                        "invalid_subtree_roots",
-                        "a subtree root is not a Sapling note commitment tree node",
-                    )
-                })?;
-            witness_completion::Shards::at_anchor(&tree, &roots, witness_completion::SHARD_HEIGHT)
-                .map_err(|error| completion_error(error, "prior_sapling_frontier"))
-        })
-        .transpose()?;
-
-    // A witness from an earlier scan continues here only if that scan ended
-    // on the tree this one starts from, or on the end of its note's subtree
-    // when the roots of the subtrees after it are given.
-    let mut advancing: Vec<IncrementalWitness> = Vec::with_capacity(carried.len());
-    for (_, witness_hex) in carried {
-        let mut witness: IncrementalWitness = hex::decode(witness_hex.trim())
-            .ok()
-            .and_then(|bytes| read_incremental_witness(&bytes[..]).ok())
-            .ok_or_else(|| {
-                ScannerError::new(
-                    "invalid_tracked_witnesses",
-                    "a tracked witness is not a valid Sapling witness",
-                )
-            })?;
-        if witness.root() != tree.root() {
-            witness = match &shards {
-                Some(shards) => shards
-                    .complete(&witness)
-                    .map_err(|error| completion_error(error, "prior_sapling_frontier"))?,
-                None => {
-                    return Err(ScannerError::new(
-                        "tracked_witness_mismatch",
-                        "a tracked witness is not rooted at prior_sapling_frontier",
-                    ))
-                }
-            };
-        }
-        advancing.push(witness);
-    }
-
-    let mut tracked: Vec<(usize, IncrementalWitness)> = Vec::with_capacity(discovered.len());
-
-    for cmu in cmu_stream {
-        let node = Option::<Node>::from(Node::from_bytes(*cmu)).ok_or_else(witness_err)?;
-        for witness in advancing.iter_mut() {
-            witness.append(node).map_err(|_| witness_err())?;
-        }
-        for (_, witness) in tracked.iter_mut() {
-            witness.append(node).map_err(|_| witness_err())?;
-        }
+        // Decryption marks the exact leaf even when two actions share a
+        // commitment. A disabled pool has no discoveries to export.
         let position = tree.size() as u64;
-        tree.append(node).map_err(|_| witness_err())?;
-        if let Some((discovered_cmu, _, idx)) = discovered
-            .iter()
-            .find(|(_, discovered_position, _)| *discovered_position == position)
-        {
-            if discovered_cmu != cmu {
-                return Err(ScannerError::new(
+        tree.append(leaf).map_err(|_| witness_err())?;
+        if marked && !discovered.is_empty() {
+            let &(_, idx) = discovered
+                .get(tracked.len())
+                .filter(|(expected, _)| *expected == position)
+                .ok_or_else(|| ScannerError::new(
                     "witness_position_mismatch",
-                    "a discovered Sapling note is not at its position in the tree \
-                     the scan built from prior_sapling_frontier",
-                ));
-            }
+                    &format!("a discovered note is not at its position in the tree built from {frontier_field}"),
+                ))?;
             let witness = IncrementalWitness::from_tree(tree.clone()).ok_or_else(witness_err)?;
-            tracked.push((*idx, witness));
+            tracked.push((idx, witness));
         }
     }
     if tracked.len() != discovered.len() {
         return Err(ScannerError::new(
             "witness_position_mismatch",
-            "a discovered Sapling note's position is outside the tree the scan \
-             built from prior_sapling_frontier",
+            &format!(
+                "a discovered note's position is outside the tree built from {frontier_field}"
+            ),
         ));
     }
 
     let anchor = if tree.size() == 0 {
         None
     } else {
-        Some(hex::encode(tree.root().to_bytes()))
+        let mut buf = Vec::new();
+        tree.root().write(&mut buf).map_err(|_| witness_err())?;
+        Some(hex::encode(buf))
     };
-
     let mut out = Vec::with_capacity(tracked.len());
     for (idx, witness) in &tracked {
         let mut buf = Vec::new();
@@ -1529,7 +1313,10 @@ fn compact_block_base64(block_value: &Value) -> Option<&str> {
 /// read only to chain a block to the one before it in the same scan, but
 /// every block has one, the genesis block too, and the wallet refuses a
 /// block without one before it scans.
-fn check_compact_block_fields(block: &CompactBlock) -> Result<(), &'static str> {
+fn check_compact_block_fields(
+    block: &CompactBlock,
+    include_orchard_witnesses: bool,
+) -> Result<(), &'static str> {
     if block.height > u64::from(u32::MAX) {
         return Err("compact block height is above the largest block height");
     }
@@ -1548,6 +1335,15 @@ fn check_compact_block_fields(block: &CompactBlock) -> Result<(), &'static str> 
         }
         if tx.outputs.iter().any(|out| out.cmu.len() != 32) {
             return Err("compact block has a malformed Sapling output commitment");
+        }
+        if include_orchard_witnesses
+            && tx
+                .actions
+                .iter()
+                .chain(&tx.ironwood_actions)
+                .any(|a| a.cmx.len() != 32)
+        {
+            return Err("compact block has a malformed action commitment");
         }
     }
     Ok(())
@@ -4178,17 +3974,6 @@ fn tx_version_label(version: TxVersion) -> &'static str {
         TxVersion::V5 => "v5",
         TxVersion::V6 => "v6",
         TxVersion::V7 => "v7",
-    }
-}
-
-#[cfg(any(
-    feature = "orchard-note-discovery",
-    feature = "ironwood-note-discovery"
-))]
-fn orchard_value_pool_label(pool: orchard::ValuePool) -> &'static str {
-    match pool {
-        orchard::ValuePool::Orchard => "orchard",
-        orchard::ValuePool::Ironwood => "ironwood",
     }
 }
 

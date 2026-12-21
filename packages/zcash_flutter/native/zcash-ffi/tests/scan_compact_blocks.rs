@@ -616,14 +616,22 @@ fn scan_exports_mid_chain_orchard_witness_with_prior_frontier() {
         "the prior frontier must actually change the anchor, or this proves nothing"
     );
 
-    let payload = serde_json::json!({
-        "include_orchard_witnesses": true,
-        "prior_orchard_frontier": hex::encode(&prior_bytes),
-        "blocks": [{"height": 1, "data": encode_block(&block)}]
-    })
-    .to_string();
-
-    let out = scan_json(&ufvk_str, "test", &payload);
+    let scan = |block: &CompactBlock| {
+        let payload = serde_json::json!({
+            "include_orchard_witnesses": true,
+            "prior_orchard_frontier": hex::encode(&prior_bytes),
+            "blocks": [{"height": 1, "data": encode_block(block)}]
+        });
+        scan_json(&ufvk_str, "test", &payload.to_string())
+    };
+    // The block advertises an empty prior tree, but this frontier has two leaves.
+    assert_eq!(scan(&block)["category"], "witness_position_mismatch");
+    block
+        .chain_metadata
+        .as_mut()
+        .unwrap()
+        .orchard_commitment_tree_size += prior.size() as u32;
+    let out = scan(&block);
     assert!(
         out.get("error").is_none(),
         "unexpected scanner error: {out}"
@@ -647,6 +655,10 @@ fn scan_exports_mid_chain_orchard_witness_with_prior_frontier() {
     assert!(
         u64::from(witness.witnessed_position()) >= 2,
         "the witnessed leaf sits after the prior frontier's leaves"
+    );
+    assert_eq!(
+        note["commitment_position"],
+        u64::from(witness.witnessed_position())
     );
 }
 
@@ -676,6 +688,12 @@ fn scan_exports_ironwood_witness_against_its_own_tree() {
     );
     push_discoverable_orchard_action(&mut block, &ufvk, 54_321);
     push_discoverable_ironwood_action(&mut block, &ufvk, 12_345);
+
+    // A second action with the same commitment must not move the wallet's
+    // witness from the position that the scanner reported.
+    push_action_with_nullifier(&mut block, "ironwood", [9; 32]);
+    let actions = &mut block.vtx.last_mut().unwrap().ironwood_actions;
+    actions[1].cmx = actions[0].cmx.clone();
 
     let mut expected_ironwood =
         read_commitment_tree::<MerkleHashOrchard, _, DEPTH>(&[0u8, 0, 0][..]).expect("empty tree");
@@ -733,6 +751,21 @@ fn scan_exports_ironwood_witness_against_its_own_tree() {
     );
     assert!(note["recipient"].as_str().unwrap().starts_with("utest1"));
     assert_eq!(note["rseed"].as_str().unwrap().len(), 64);
+
+    // A bad prior size would put the note at the copied commitment.
+    block
+        .chain_metadata
+        .as_mut()
+        .unwrap()
+        .ironwood_commitment_tree_size += 1;
+    let bad = serde_json::json!({
+        "include_orchard_witnesses": true,
+        "blocks": [{"height": 1, "data": encode_block(&block)}]
+    });
+    assert_eq!(
+        scan_json(&ufvk_str, "test", &bad.to_string())["category"],
+        "witness_position_mismatch"
+    );
 }
 
 #[test]
@@ -1139,6 +1172,37 @@ fn scan_refuses_malformed_compact_block_fields_with_block_context() {
         assert_eq!(out["category"], "invalid_protobuf", "{case}: {out}");
         assert_eq!(out["block_index"], at, "{case}: {out}");
         assert_eq!(out["height"], at + 1, "{case}: {out}");
+    }
+}
+
+#[test]
+#[cfg(any(
+    feature = "orchard-note-discovery",
+    feature = "ironwood-note-discovery"
+))]
+fn scan_rejects_a_short_action_commitment_before_witness_export() {
+    for pool in ["orchard", "ironwood"] {
+        let mut block = sapling_block(1, BlockHash([0; 32]), [7; 32], 12_345, 0);
+        push_action_with_nullifier(&mut block, pool, [8; 32]);
+        let tx = block.vtx.last_mut().unwrap();
+        let action = tx
+            .actions
+            .first_mut()
+            .or(tx.ironwood_actions.first_mut())
+            .unwrap();
+        action.cmx.truncate(31);
+        let payload = serde_json::json!({
+            "include_orchard_witnesses": true,
+            "blocks": [{"height": 1, "data": encode_block(&block)}]
+        });
+        let out = scan_json(
+            &test_ufvk().encode(&TestNetwork).unwrap(),
+            "test",
+            &payload.to_string(),
+        );
+        assert_eq!(out["category"], "invalid_protobuf", "{pool}");
+        assert_eq!(out["block_index"], 0);
+        assert_eq!(out["height"], 1);
     }
 }
 
@@ -2445,6 +2509,51 @@ fn scan_reports_no_spends_without_watched_nullifiers() {
         0,
         "a block whose spend was not watched must report nothing: {out}"
     );
+}
+
+#[test]
+fn scan_preserves_transaction_and_action_order_for_watched_spends() {
+    let mut block = sapling_block(1, BlockHash([0; 32]), [7; 32], 12_345, 0);
+    push_action_with_nullifier(&mut block, "orchard", [8; 32]);
+    push_action_with_nullifier(&mut block, "ironwood", [9; 32]);
+    push_action_with_nullifier(&mut block, "ironwood", [8; 32]);
+    let mut next = block.vtx[1].clone();
+    next.index += 1;
+    next.txid = (0..32).collect();
+    next.spends[0].nf = vec![6; 32];
+    next.actions.clear();
+    next.ironwood_actions.clear();
+    block
+        .chain_metadata
+        .as_mut()
+        .unwrap()
+        .sapling_commitment_tree_size += next.outputs.len() as u32;
+    block.vtx.push(next);
+    let out = scan_json(
+        &test_ufvk().encode(&TestNetwork).unwrap(),
+        "test",
+        &serde_json::json!({
+            "blocks": [encode_block(&block)],
+            "watched_nullifiers": {
+                "sapling": [hex::encode([6; 32]), hex::encode([7; 32])],
+                "orchard": [hex::encode([8; 32])],
+                "ironwood": [hex::encode([8; 32])],
+            },
+        })
+        .to_string(),
+    );
+    let spends = out["spends"].as_array().unwrap();
+    assert_eq!(spends.len(), 4);
+    for (spend, (tx, pool, index)) in spends.iter().zip([
+        (1, "sapling", 0),
+        (1, "orchard", 0),
+        (1, "ironwood", 1),
+        (2, "sapling", 0),
+    ]) {
+        assert_eq!(spend["tx"], hex::encode(&block.vtx[tx].txid));
+        assert_eq!(spend["pool"], pool);
+        assert_eq!(spend["index"], index);
+    }
 }
 
 #[test]
