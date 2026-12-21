@@ -12,13 +12,13 @@ void main() {
 
     test('accepts digest-pinned image references', () {
       final image = requireDigestPinnedDockerImage(
-        image: 'electriccoinco/zcashd@sha256:$digest',
-        imageEnvName: 'ZCASHD_DOCKER_IMAGE',
-        binaryEnvName: 'ZCASHD_BIN',
-        serviceName: 'zcashd',
+        image: 'electriccoinco/lightwalletd@sha256:$digest',
+        imageEnvName: 'LIGHTWALLETD_DOCKER_IMAGE',
+        binaryEnvName: 'LIGHTWALLETD_BIN',
+        serviceName: 'lightwalletd',
       );
 
-      expect(image, equals('electriccoinco/zcashd@sha256:$digest'));
+      expect(image, equals('electriccoinco/lightwalletd@sha256:$digest'));
       expect(isDigestPinnedDockerImage(image), isTrue);
     });
 
@@ -69,9 +69,9 @@ void main() {
     });
 
     test('rejects non-digest stable tags', () {
-      expect(isDigestPinnedDockerImage('electriccoinco/zcashd:6.2.0'), isFalse);
+      expect(isDigestPinnedDockerImage('electriccoinco/lightwalletd:6.2.0'), isFalse);
       expect(
-        isDigestPinnedDockerImage('electriccoinco/zcashd@sha256:abc123'),
+        isDigestPinnedDockerImage('electriccoinco/lightwalletd@sha256:abc123'),
         isFalse,
       );
     });

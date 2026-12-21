@@ -2,8 +2,8 @@
 
 Dart packages for Zcash wallets, backed by a Rust FFI crate.
 
-- `packages/zcash`: pure Dart models, node clients (Zebra, zcashd,
-  lightwalletd) and the generated lightwalletd protobuf types.
+- `packages/zcash`: pure Dart models, node clients (Zebra, lightwalletd)
+  and the generated lightwalletd protobuf types.
 - `packages/zcash_flutter`: `dart:ffi` bindings and build hooks over
   `packages/zcash_flutter/native/zcash-ffi`, with a Flutter example app and
   device check under `example/`.

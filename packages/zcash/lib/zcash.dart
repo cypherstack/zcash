@@ -2,7 +2,6 @@ library;
 
 export 'src/mining/block_assembler.dart';
 export 'src/zebra_client.dart';
-export 'src/zcashd_wallet_client.dart';
 export 'src/lightwalletd_client.dart';
 export 'src/models/blockchain_info.dart';
 export 'src/models/block.dart';

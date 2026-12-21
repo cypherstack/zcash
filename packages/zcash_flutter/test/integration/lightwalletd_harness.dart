@@ -44,21 +44,6 @@ class LightwalletdBackend {
       rpcPassword: _randomToken(18),
     );
   }
-
-  factory LightwalletdBackend.zcashd({
-    required int rpcPort,
-    required String rpcUser,
-    required String rpcPassword,
-    String host = '127.0.0.1',
-  }) {
-    return LightwalletdBackend._(
-      type: 'zcashd',
-      host: host,
-      rpcPort: rpcPort,
-      rpcUser: rpcUser,
-      rpcPassword: rpcPassword,
-    );
-  }
 }
 
 class LightwalletdHarnessException implements Exception {
