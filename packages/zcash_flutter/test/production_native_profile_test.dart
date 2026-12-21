@@ -35,7 +35,11 @@ void main() {
     );
   });
 
-  for (final key in ['zip318_scheduling', 'zip318_engine']) {
+  for (final key in [
+    'zip318_scheduling',
+    'zip318_engine',
+    'transaction_rules',
+  ]) {
     test('the wallet rejects a library without $key', () {
       final current = nativeCapabilities();
       requireProductionWalletNativeCapabilities(current);

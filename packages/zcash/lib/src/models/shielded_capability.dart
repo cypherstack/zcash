@@ -47,6 +47,7 @@ enum NativeCapability {
   ironwoodTransactionBuild('ironwood_transaction_build'),
   zip318Scheduling('zip318_scheduling'),
   zip318Engine('zip318_engine'),
+  transactionRules('transaction_rules'),
   memoRead('memo_read');
 
   const NativeCapability(this.jsonKey);
@@ -274,6 +275,7 @@ class NativeCapabilitySnapshot {
     NativeCapability.ironwoodTransactionBuild: CapabilityStatus.supported,
     NativeCapability.zip318Scheduling: CapabilityStatus.supported,
     NativeCapability.zip318Engine: CapabilityStatus.supported,
+    NativeCapability.transactionRules: CapabilityStatus.supported,
     NativeCapability.memoRead: CapabilityStatus.supported,
   });
 

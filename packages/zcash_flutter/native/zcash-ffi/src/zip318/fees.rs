@@ -8,7 +8,10 @@ use zcash_primitives::transaction::{
     TxVersion,
 };
 use zcash_protocol::{
-    consensus::{BlockHeight, Network, NetworkType, Parameters},
+    consensus::{
+        default_tx_expiry_delta, BlockHeight, BranchId, Network, NetworkType, NetworkUpgrade,
+        Parameters,
+    },
     constants::MAX_BLOCK_BYTES,
 };
 
@@ -75,7 +78,10 @@ fn quote_for<P: Parameters>(
     let preparation = OrchardToIronwood::PREPARATION_SHAPE
         .zip317_fee(&params, height)
         .map_err(fee_error)?;
+    let branch = BranchId::for_height(&params, height);
     Ok(json!({
+        "expiry_height": u32::from(height + default_tx_expiry_delta(branch)),
+        "sapling_deposits_closed": params.is_nu_active(NetworkUpgrade::Nu8, height),
         "ironwood_actions": ironwood,
         "marginal": u64::from(zip317::marginal_fee(&params, height)),
         "minimum": u64::from(zip317::minimum_fee(&params, height)),

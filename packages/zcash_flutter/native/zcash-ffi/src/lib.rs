@@ -67,6 +67,7 @@ pub extern "C" fn zcash_ffi_capabilities() -> *mut c_char {
                 "ironwood_transaction_build": IRONWOOD_TX_BUILD_STATUS,
                 "zip318_scheduling": IRONWOOD_TX_BUILD_STATUS,
                 "zip318_engine": IRONWOOD_TX_BUILD_STATUS,
+                "transaction_rules": IRONWOOD_TX_BUILD_STATUS,
                 "memo_read": "supported",
             }
         }))

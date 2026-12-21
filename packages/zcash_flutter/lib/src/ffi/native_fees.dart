@@ -44,6 +44,8 @@ final class NativeZcashFees {
       network,
       targetHeight,
       regtestNu63ActivationHeight,
+      amount('expiry_height'),
+      quote['sapling_deposits_closed']! as bool,
       amount('marginal'),
       amount('minimum'),
       amount('transfer'),
@@ -57,6 +59,8 @@ final class NativeZcashFees {
     this.network,
     this.targetHeight,
     this.regtestNu63ActivationHeight,
+    this.expiryHeight,
+    this.saplingDepositsClosed,
     this.marginal,
     this.minimum,
     this.transfer,
@@ -68,6 +72,12 @@ final class NativeZcashFees {
   final String network;
   final int targetHeight;
   final int? regtestNu63ActivationHeight;
+
+  /// The builder's default for ordinary transactions. ZIP 318 has its own expiry.
+  final int expiryHeight;
+
+  /// Whether ZIP 219 has closed Sapling to new deposits at this height.
+  final bool saplingDepositsClosed;
   final int marginal;
   final int minimum;
   final int transfer;

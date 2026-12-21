@@ -8,6 +8,39 @@ import 'integration/harness.dart'
     show kIronwoodProofMinerAddress, kIronwoodProofMinerSecretKeyHex;
 
 void main() {
+  test(
+    'ordinary expiry follows the target branch and Sapling closes at NU8',
+    () {
+      for (final (network, target, delta, closed) in [
+        ('main', 1, 20, false),
+        ('main', 419200, 20, false),
+        ('test', 1, 20, false),
+        ('test', 280000, 20, false),
+        ('main', 653599, 20, false),
+        ('main', 653600, 40, false),
+        ('main', 3000000, 40, false),
+        ('main', 3543404, 40, false),
+        ('main', 3543405, 120, false),
+        ('test', 4465025, 40, false),
+        ('test', 4465026, 120, false),
+        ('regtest', 4000000, 40, false),
+        ('main', 3684999, 120, false),
+        ('main', 3685000, 120, true),
+        ('test', 4725999, 120, false),
+        ('test', 4726000, 120, true),
+      ]) {
+        final quote = NativeZcashFees(network: network, targetHeight: target);
+        expect(quote.expiryHeight, target + delta);
+        expect(quote.saplingDepositsClosed, closed);
+      }
+    },
+  );
+
+  test('ordinary expiry saturates at the last representable height', () {
+    final quote = NativeZcashFees(network: 'main', targetHeight: 0xffffffff);
+    expect(quote.expiryHeight, 0xffffffff);
+  });
+
   for (final (network, height, marginal) in [
     ('main', 3589999, 5000),
     ('main', 3590000, 1000),
