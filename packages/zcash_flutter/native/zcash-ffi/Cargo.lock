@@ -2507,6 +2507,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 
@@ -2718,6 +2719,7 @@ dependencies = [
  "hex",
  "incrementalmerkletree",
  "jubjub",
+ "nonempty",
  "orchard",
  "pczt",
  "prost",
@@ -2745,6 +2747,7 @@ dependencies = [
  "zcash_script",
  "zcash_transparent",
  "zip32",
+ "zip321",
 ]
 
 [[package]]
@@ -2786,7 +2789,9 @@ dependencies = [
  "nonempty",
  "orchard",
  "pasta_curves",
+ "pczt",
  "percent-encoding",
+ "postcard",
  "proptest",
  "prost",
  "rand 0.10.3",
@@ -2796,6 +2801,7 @@ dependencies = [
  "sapling-crypto",
  "secp256k1",
  "secrecy",
+ "serde",
  "shardtree",
  "subtle",
  "time",
@@ -2845,6 +2851,7 @@ dependencies = [
  "schemerz-rusqlite",
  "secp256k1",
  "secrecy",
+ "serde",
  "shardtree",
  "static_assertions",
  "subtle",

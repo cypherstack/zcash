@@ -36,6 +36,8 @@ zcash_protocol = { version = "0.12.1", features = ["std", "local-consensus"] }
 zcash_script = "0.7.1"
 zcash_transparent = { version = "0.13.1", features = ["transparent-inputs"] }
 zip32 = "0.3"
+zip321 = { version = "0.11", optional = true }
+nonempty = { version = "0.11", optional = true }
 equihash = { version = "0.3", features = ["solver"] }
 # 0.13, not 0.14: shares sha2 0.10 with the Zcash crates (0.14.1+ duplicates it).
 bip0039 = { version = "0.13.4", default-features = false, features = ["std"] }
@@ -123,6 +125,10 @@ ironwood-tx-build = [
     "dep:zcash_proofs",
     "dep:zcash_pool_migration",
     "dep:pczt",
+    "dep:zip321",
+    "dep:nonempty",
+    "zcash_client_backend/pczt",
+    "zcash_client_sqlite/serde",
     "zcash_primitives/transparent-inputs",
     "zcash_primitives/non-standard-fees",
     "zcash_protocol/local-consensus",
