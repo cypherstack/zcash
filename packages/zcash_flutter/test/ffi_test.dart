@@ -8,6 +8,21 @@ import 'dart:typed_data';
 import 'package:test/test.dart';
 import 'package:zcash_flutter/zcash_flutter.dart';
 
+import 'integration/harness.dart'
+    show kMinerReceiver, kMinerScript, kIronwoodProofMinerAddress;
+
+TransparentBuildInput _testInput(String txid) => TransparentBuildInput(
+  utxo: AddressUtxo(
+    address: kIronwoodProofMinerAddress,
+    txid: txid,
+    outputIndex: 0,
+    script: kMinerScript,
+    satoshis: 100000,
+    height: 1,
+  ),
+  receiver: kMinerReceiver,
+);
+
 const _seed =
     '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
     '202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f';
@@ -43,36 +58,11 @@ void main() {
       });
 
       test(
-        'deriveNativeTransparentSpendingKey binds the secret to its address',
-        () {
-          final key = deriveNativeTransparentSpendingKey(
-            seedHex: _seed,
-            network: ZcashNetwork.mainnet,
-          );
-
-          expect(key.address, _expectedMainnetTAddr);
-          expect(key.secretKeyHex, hasLength(64));
-          expect(key.accountIndex, 0);
-          expect(key.childIndex, 0);
-          expect(key.scope, ZcashTransparentKeyScope.external);
-          expect(key.toString(), isNot(contains(key.secretKeyHex)));
-
-          final next = deriveNativeTransparentSpendingKey(
-            seedHex: _seed,
-            network: ZcashNetwork.mainnet,
-            childIndex: 1,
-          );
-          expect(next.address, isNot(key.address));
-          expect(next.secretKeyHex, isNot(key.secretKeyHex));
-        },
-      );
-
-      test(
         'transparent viewing keys derive public external and internal children',
         () {
           final viewing = deriveNativeViewingKeys(
             seedHex: _seed,
-            network: ZcashNetwork.mainnet,
+            network: ZcashNetwork.regtest,
           ).transparent;
 
           for (final scope in ZcashTransparentKeyScope.values) {
@@ -81,47 +71,33 @@ void main() {
                 ZcashTransparentKeyScope.external => viewing.externalIvk!,
                 ZcashTransparentKeyScope.internal => viewing.internalIvk!,
               },
-              network: ZcashNetwork.mainnet,
+              network: ZcashNetwork.regtest,
               childIndex: 7,
               scope: scope,
             );
-            final spendingKey = deriveNativeTransparentSpendingKey(
-              seedHex: _seed,
-              network: ZcashNetwork.mainnet,
-              childIndex: 7,
-              scope: scope,
+            expect(
+              address,
+              scope == ZcashTransparentKeyScope.external
+                  ? 'tmYEZQD5AkGNLMnKtQi8h8SnUj2cHiuWN4f'
+                  : 'tmTesh2cUREVpvEZwZ6KMdJKmuCksyPTdr5',
             );
-            try {
-              expect(address, spendingKey.address);
-            } finally {
-              spendingKey.destroy();
-            }
           }
         },
       );
 
-      test(
-        'UA exposes the exact signable transparent child on regtest',
-        () async {
-          final ua = await deriveAddress(
-            seedHex: _seed,
-            network: ZcashNetwork.regtest,
-          );
-          final key = deriveNativeTransparentSpendingKey(
-            seedHex: _seed,
-            network: ZcashNetwork.regtest,
-            childIndex: ua.nextValidIndex,
-          );
-          try {
-            expect(ua.requestedIndex, 0);
-            expect(key.address, ua.transparentAddress);
-            expect(key.childIndex, ua.nextValidIndex);
-          } finally {
-            key.destroy();
-          }
-          expect(() => key.secretKeyHex, throwsStateError);
-        },
-      );
+      test('UA exposes the exact transparent child on regtest', () async {
+        final ua = await deriveAddress(
+          seedHex: _seed,
+          network: ZcashNetwork.regtest,
+        );
+        final address = await deriveTransparentAddress(
+          seedHex: _seed,
+          network: ZcashNetwork.regtest,
+          childIndex: ua.nextValidIndex,
+        );
+        expect(ua.requestedIndex, 0);
+        expect(address, ua.transparentAddress);
+      });
 
       test('deriveNativeDiversifierSearch returns structured metadata', () {
         final ufvkRaw = ZcashFfiBindings.instance.seedToAccountUfvk(
@@ -1032,16 +1008,7 @@ void main() {
     'FFI transparent transaction build (experimental gate)',
     skip: _libAvailable ? false : 'ZCASH_FFI_LIB not set',
     () {
-      const secretKey =
-          '1111111111111111111111111111111111111111111111111111111111111111';
-      final inputs = [
-        TransparentBuildInput(
-          txid: '22' * 32,
-          vout: 0,
-          valueZatoshis: 100000,
-          secretKeyHex: secretKey,
-        ),
-      ];
+      final inputs = [_testInput('22' * 32)];
       const outputs = [
         TransparentBuildOutput(
           address: 'tmEgiuT9b9XHFTGqMHQ7gK6yY6JhsKqYZ9q',
@@ -1052,6 +1019,7 @@ void main() {
       test('throws without explicit experimental opt-in', () {
         expect(
           () => buildNativeTransparentTransaction(
+            seedHex: _seed,
             network: ZcashNetwork.testnet,
             targetHeight: 10,
             feeZatoshis: 10000,
@@ -1073,6 +1041,7 @@ void main() {
         () {
           expect(
             () => buildNativeTransparentTransaction(
+              seedHex: _seed,
               network: ZcashNetwork.testnet,
               targetHeight: 10,
               feeZatoshis: 10000,
@@ -1086,7 +1055,7 @@ void main() {
                 'message',
                 allOf(
                   contains('experimental_feature_disabled'),
-                  isNot(contains(secretKey)),
+                  isNot(contains(_seed)),
                 ),
               ),
             ),
@@ -1164,16 +1133,7 @@ void main() {
     'FFI Ironwood transaction build (experimental gate)',
     skip: _libAvailable ? false : 'ZCASH_FFI_LIB not set',
     () {
-      const secretKey =
-          '1111111111111111111111111111111111111111111111111111111111111111';
-      final inputs = [
-        TransparentBuildInput(
-          txid: '22' * 32,
-          vout: 0,
-          valueZatoshis: 100000,
-          secretKeyHex: secretKey,
-        ),
-      ];
+      final inputs = [_testInput('22' * 32)];
       const ironwoodOutput = IronwoodBuildOutput(
         address: 'utest1notarealaddress',
       );
@@ -1194,6 +1154,7 @@ void main() {
           () => buildNativeIronwoodTransaction(
             network: ZcashNetwork.testnet,
             targetHeight: 4134000,
+            seedHex: _seed,
             anchor: anchor,
             inputs: inputs,
             ironwoodOutput: ironwoodOutput,
@@ -1208,11 +1169,12 @@ void main() {
         );
       });
 
-      test('opt-in reaches the compiled gate without echoing the key', () {
+      test('opt-in reaches the compiled gate without echoing the seed', () {
         expect(
           () => buildNativeIronwoodTransaction(
             network: ZcashNetwork.testnet,
             targetHeight: 4134000,
+            seedHex: _seed,
             anchor: anchor,
             inputs: inputs,
             ironwoodOutput: ironwoodOutput,
@@ -1222,7 +1184,7 @@ void main() {
             isA<StateError>().having(
               (error) => error.message,
               'message',
-              allOf(contains(expectedRejection()), isNot(contains(secretKey))),
+              allOf(contains(expectedRejection()), isNot(contains(_seed))),
             ),
           ),
         );
@@ -1233,6 +1195,7 @@ void main() {
           () => quoteNativeIronwoodFee(
             network: ZcashNetwork.testnet,
             targetHeight: 4134000,
+            seedHex: _seed,
             anchor: anchor,
             inputs: inputs,
             ironwoodOutput: ironwoodOutput,
@@ -1249,6 +1212,7 @@ void main() {
           () => quoteNativeIronwoodFee(
             network: ZcashNetwork.testnet,
             targetHeight: 4134000,
+            seedHex: _seed,
             anchor: anchor,
             inputs: inputs,
             ironwoodOutput: ironwoodOutput,
@@ -1258,7 +1222,7 @@ void main() {
             isA<StateError>().having(
               (error) => error.message,
               'message',
-              allOf(contains(expectedRejection()), isNot(contains(secretKey))),
+              allOf(contains(expectedRejection()), isNot(contains(_seed))),
             ),
           ),
         );
@@ -1446,14 +1410,7 @@ void main() {
   });
 
   group('Orchard build request shape (pre-NU6.3 setup path, no FFI)', () {
-    final inputs = [
-      TransparentBuildInput(
-        txid: '22' * 32,
-        vout: 0,
-        valueZatoshis: 100000,
-        secretKeyHex: '11' * 32,
-      ),
-    ];
+    final inputs = [_testInput('22' * 32)];
 
     Map<String, Object?> decode(String json) =>
         (jsonDecode(json) as Map).cast<String, Object?>();
@@ -1461,6 +1418,7 @@ void main() {
     test('emits a versioned envelope with the tree as the anchor source', () {
       final request = decode(
         encodeOrchardBuildRequest(
+          seedHex: _seed,
           network: 'regtest',
           targetHeight: 10,
           anchor: const OrchardAnchorSource.tree(''),
@@ -1510,6 +1468,7 @@ void main() {
     test('emits a directly supplied anchor instead of a tree', () {
       final request = decode(
         encodeOrchardBuildRequest(
+          seedHex: _seed,
           network: 'main',
           targetHeight: 3400000,
           anchor: OrchardAnchorSource.anchor('cd' * 32),
@@ -1524,6 +1483,7 @@ void main() {
     test('carries transparent change, an explicit value, fee, and expiry', () {
       final request = decode(
         encodeOrchardBuildRequest(
+          seedHex: _seed,
           network: 'regtest',
           targetHeight: 10,
           anchor: const OrchardAnchorSource.tree('abcd'),
@@ -1560,6 +1520,7 @@ void main() {
       // ZIP 258 closes the pool at NU6.3; on regtest only the caller knows H.
       final request = decode(
         encodeOrchardBuildRequest(
+          seedHex: _seed,
           network: 'regtest',
           targetHeight: 50,
           anchor: const OrchardAnchorSource.tree(''),
@@ -1572,6 +1533,7 @@ void main() {
 
       final without = decode(
         encodeOrchardBuildRequest(
+          seedHex: _seed,
           network: 'regtest',
           targetHeight: 50,
           anchor: const OrchardAnchorSource.tree(''),
@@ -1582,10 +1544,11 @@ void main() {
       expect(without.containsKey('regtest_nu63_activation_height'), isFalse);
     });
 
-    test('the native-backed wrappers refuse without an explicit opt-in', () {
+    test('the Orchard builder requires an explicit opt-in', () {
       expect(
-        () => zcashNativeBuildOrchardTransaction(
-          network: 'regtest',
+        () => buildNativeOrchardTransaction(
+          seedHex: _seed,
+          network: ZcashNetwork.regtest,
           targetHeight: 10,
           anchor: const OrchardAnchorSource.tree(''),
           inputs: inputs,
@@ -1598,7 +1561,7 @@ void main() {
             allOf(
               contains('allowExperimentalOrchardBuild'),
               contains('orchard-tx-build'),
-              isNot(contains('11' * 32)),
+              isNot(contains(_seed)),
             ),
           ),
         ),
@@ -1607,14 +1570,7 @@ void main() {
   });
 
   group('Ironwood build request shape (no FFI)', () {
-    final inputs = [
-      TransparentBuildInput(
-        txid: '22' * 32,
-        vout: 0,
-        valueZatoshis: 100000,
-        secretKeyHex: '11' * 32,
-      ),
-    ];
+    final inputs = [_testInput('22' * 32)];
 
     Map<String, Object?> decode(String json) =>
         (jsonDecode(json) as Map).cast<String, Object?>();
@@ -1684,6 +1640,7 @@ void main() {
       expect(
         decode(
           encodeOrchardBuildRequest(
+            seedHex: _seed,
             network: 'regtest',
             targetHeight: 10,
             anchor: const OrchardAnchorSource.tree(''),
@@ -2451,14 +2408,7 @@ void main() {
                   targetHeight: 140,
                   feeZatoshis: 15000,
                   seedHex: _seed,
-                  inputs: const [
-                    TransparentBuildInput(
-                      txid: '33',
-                      vout: 0,
-                      valueZatoshis: 100000,
-                      secretKeyHex: '11',
-                    ),
-                  ],
+                  inputs: [_testInput('33')],
                   outputs: const [
                     SaplingBuildOutput(
                       address: 'zregtestsapling1abc',
@@ -2474,7 +2424,11 @@ void main() {
       expect(input['txid'], '33');
       expect(input['vout'], 0);
       expect(input['value_zatoshis'], 100000);
-      expect(input['secret_key'], '11');
+      expect(input.containsKey('secret_key'), isFalse);
+      expect(input['address'], kIronwoodProofMinerAddress);
+      expect(input['script'], kMinerScript);
+      expect(input['scope'], 'external');
+      expect(input['child_index'], 10000);
     });
 
     test('a quote request omits the fee and asks for the remainder', () {
@@ -2485,14 +2439,7 @@ void main() {
                   targetHeight: 140,
                   quoteOnly: true,
                   seedHex: _seed,
-                  inputs: const [
-                    TransparentBuildInput(
-                      txid: '33',
-                      vout: 0,
-                      valueZatoshis: 100000,
-                      secretKeyHex: '11',
-                    ),
-                  ],
+                  inputs: [_testInput('33')],
                   outputs: const [
                     SaplingBuildOutput(address: 'zregtestsapling1abc'),
                   ],
@@ -2541,14 +2488,7 @@ void main() {
           network: ZcashNetwork.regtest,
           targetHeight: 140,
           seedHex: _seed,
-          inputs: [
-            TransparentBuildInput(
-              txid: '33',
-              vout: 0,
-              valueZatoshis: 100000,
-              secretKeyHex: '11' * 32,
-            ),
-          ],
+          inputs: [_testInput('33')],
           outputs: const [SaplingBuildOutput(address: 'zregtestsapling1abc')],
         ),
         throwsA(
@@ -2558,7 +2498,7 @@ void main() {
             allOf(
               contains('allowExperimentalSaplingBuild'),
               contains('sapling-spend-build'),
-              isNot(contains('11' * 32)),
+              isNot(contains(_seed)),
             ),
           ),
         ),
@@ -2711,7 +2651,8 @@ void main() {
           ),
           toAddress: 'uregtest1example',
           targetHeight: 501,
-          signingKeyForCoin: (coin) => '11' * 32,
+          receivers: const [],
+          seedHex: _seed,
           allowExperimentalBuild: true,
         ),
         throwsA(
@@ -2736,7 +2677,8 @@ void main() {
           ),
           toAddress: 'zregtestsapling1example',
           targetHeight: 501,
-          signingKeyForCoin: (coin) => '11' * 32,
+          receivers: const [],
+          seedHex: _seed,
           allowExperimentalBuild: true,
         ),
         throwsA(
@@ -2754,7 +2696,7 @@ void main() {
       ShieldingPreparedSend shield({
         ShieldingDestination destination = ShieldingDestination.ironwood,
         String toAddress = '',
-        String? seedHex = _seed,
+        String seedHex = _seed,
       }) => prepareNativeShieldingSend(
         network: ZcashNetwork.regtest,
         destination: destination,
@@ -2766,7 +2708,7 @@ void main() {
         toAddress: toAddress,
         toInternalAddress: true,
         targetHeight: 501,
-        signingKeyForCoin: (coin) => '11' * 32,
+        receivers: const [],
         seedHex: seedHex,
         allowExperimentalBuild: true,
       );
@@ -2777,7 +2719,7 @@ void main() {
           ShieldingRefusal.invalidRecipient,
         ),
       );
-      expect(() => shield(seedHex: null), refused);
+      expect(() => shield(seedHex: ''), refused);
       expect(() => shield(toAddress: 'uregtest1example'), refused);
       expect(() => shield(destination: ShieldingDestination.sapling), refused);
     });
@@ -2794,7 +2736,8 @@ void main() {
           ),
           toAddress: 'uregtest1example',
           targetHeight: 501,
-          signingKeyForCoin: (coin) => '11' * 32,
+          receivers: const [],
+          seedHex: _seed,
         ),
         throwsA(
           isA<StateError>().having(

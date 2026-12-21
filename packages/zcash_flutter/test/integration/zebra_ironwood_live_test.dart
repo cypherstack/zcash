@@ -95,13 +95,9 @@ void main() {
           targetHeight: tip + 1,
           regtestNu63ActivationHeight: nu63Activation,
           anchor: OrchardAnchorSource.tree(treeState.orchard?.finalState ?? ''),
+          seedHex: kMinerSeedHex,
           inputs: [
-            TransparentBuildInput(
-              txid: coinbase!.txid,
-              vout: coinbase!.outputIndex,
-              valueZatoshis: coinbase!.satoshis,
-              secretKeyHex: kIronwoodProofMinerSecretKeyHex,
-            ),
+            TransparentBuildInput(utxo: coinbase!, receiver: kMinerReceiver),
           ],
           orchardOutput: const OrchardBuildOutput(
             address: kIronwoodProofUnifiedAddress,
@@ -200,12 +196,11 @@ void main() {
           anchor: IronwoodAnchorSource.tree(
             treeState.ironwood?.finalState ?? '',
           ),
+          seedHex: kMinerSeedHex,
           inputs: [
             TransparentBuildInput(
-              txid: spendable.first.txid,
-              vout: spendable.first.outputIndex,
-              valueZatoshis: spendable.first.satoshis,
-              secretKeyHex: kIronwoodProofMinerSecretKeyHex,
+              utxo: spendable.first,
+              receiver: kMinerReceiver,
             ),
           ],
           ironwoodOutput: const IronwoodBuildOutput(
@@ -1545,12 +1540,18 @@ void main() {
           targetHeight: tip + 1,
           regtestNu63ActivationHeight: nu63Activation,
           anchor: const OrchardAnchorSource.tree(''),
+          seedHex: kMinerSeedHex,
           inputs: [
             TransparentBuildInput(
-              txid: '22' * 32,
-              vout: 0,
-              valueZatoshis: 100000,
-              secretKeyHex: kIronwoodProofMinerSecretKeyHex,
+              utxo: AddressUtxo(
+                address: kIronwoodProofMinerAddress,
+                txid: '22' * 32,
+                outputIndex: 0,
+                script: kMinerScript,
+                satoshis: 100000,
+                height: 1,
+              ),
+              receiver: kMinerReceiver,
             ),
           ],
           orchardOutput: const OrchardBuildOutput(

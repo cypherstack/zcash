@@ -2,10 +2,10 @@
 library;
 
 import 'package:test/test.dart';
-import 'package:zcash_flutter/src/ffi/zcash_native_assets.dart';
+import 'package:zcash_flutter/zcash_flutter.dart';
 
 void main() {
-  test('documented zcashNative* wrappers resolve as public symbols', () {
+  test('native operations resolve through the public package', () {
     final surface = <Function>[
       zcashNativeVersion,
       zcashNativeCapabilities,
@@ -22,11 +22,13 @@ void main() {
       zcashNativeSeedToTransparentXpub,
       zcashNativeSeedToSaplingSpendingKey,
       zcashNativeScanCompactBlocks,
-      zcashNativeBuildTransparentTransaction,
-      zcashNativeBuildSaplingTransaction,
+      buildNativeTransparentTransaction,
+      buildNativeSaplingTransaction,
+      buildNativeOrchardTransaction,
+      buildNativeIronwoodTransaction,
     ];
 
-    expect(surface, hasLength(17));
+    expect(surface, hasLength(19));
     expect(
       surface.toSet(),
       hasLength(surface.length),

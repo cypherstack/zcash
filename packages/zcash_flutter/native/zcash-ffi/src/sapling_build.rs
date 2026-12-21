@@ -1,5 +1,6 @@
 use super::parse_network_type_label;
 use super::prover_shims::BuildRng;
+use super::transparent_inputs::{add_inputs, parse_inputs, seed_account, ParsedInput};
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use sapling::keys::FullViewingKey;
@@ -7,7 +8,6 @@ use sapling::keys::FullViewingKey;
 use sapling::prover::mock::{MockOutputProver, MockSpendProver};
 use sapling::value::NoteValue;
 use sapling::{Anchor, CommitmentTree, IncrementalWitness, MerklePath, Node, Note, Rseed};
-use secp256k1::{PublicKey, SecretKey};
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::path::Path;
@@ -21,9 +21,7 @@ use zcash_protocol::consensus::{BlockHeight, Network, NetworkType, Parameters};
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{Zatoshis, MAX_MONEY};
-use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
-use zcash_transparent::bundle::{OutPoint, TxOut};
 use zip32::AccountId;
 
 const SAPLING_BUILD_VERSION: u64 = 1;
@@ -130,73 +128,6 @@ fn read_hex32(value: &Value, field: &str) -> Result<[u8; 32], BuildError> {
     Ok(out)
 }
 
-struct ParsedInput {
-    outpoint_hash: [u8; 32],
-    vout: u32,
-    value: u64,
-    secret_key: SecretKey,
-}
-
-fn read_hex32_as(value: &Value, field: &str, category: &str) -> Result<[u8; 32], BuildError> {
-    let s = value
-        .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| err(category, &format!("{field} must be a hex string")))?;
-    let bytes =
-        hex::decode(s.trim()).map_err(|_| err(category, &format!("{field} is not valid hex")))?;
-    if bytes.len() != 32 {
-        return Err(err(category, &format!("{field} must be 32 bytes")));
-    }
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&bytes);
-    Ok(out)
-}
-
-fn parse_inputs(request: &Value) -> Result<Vec<ParsedInput>, BuildError> {
-    let raw = match request.get("inputs") {
-        None => return Ok(Vec::new()),
-        Some(v) => v
-            .as_array()
-            .ok_or_else(|| err("invalid_request", "inputs must be an array"))?,
-    };
-    let mut inputs = Vec::with_capacity(raw.len());
-    for input in raw {
-        if !input.is_object() {
-            return Err(err("invalid_request", "each input must be a JSON object"));
-        }
-        let txid = read_hex32_as(input, "txid", "invalid_txid")?;
-        let vout = input
-            .get("vout")
-            .and_then(Value::as_u64)
-            .filter(|v| *v <= u64::from(u32::MAX))
-            .ok_or_else(|| err("invalid_request", "vout must be a u32"))? as u32;
-        let value = read_zatoshis(input, "value_zatoshis")?;
-        if value == 0 {
-            return Err(err(
-                "invalid_request",
-                "input value_zatoshis must be positive",
-            ));
-        }
-        let sk_bytes = read_hex32_as(input, "secret_key", "invalid_secret_key")?;
-        let secret_key = SecretKey::from_secret_bytes(sk_bytes).map_err(|_| {
-            err(
-                "invalid_secret_key",
-                "secret_key is not a valid secp256k1 key",
-            )
-        })?;
-        // OutPoint hash is the txid in internal (reversed display) byte order.
-        let mut outpoint_hash = txid;
-        outpoint_hash.reverse();
-        inputs.push(ParsedInput {
-            outpoint_hash,
-            vout,
-            value,
-            secret_key,
-        });
-    }
-    Ok(inputs)
-}
-
 struct ParsedOutput {
     address: String,
     value: Option<u64>,
@@ -231,21 +162,7 @@ fn populate<P: Parameters + Copy>(
             .map_err(map_add_spend_error)?;
     }
 
-    let mut signing_set = TransparentSigningSet::new();
-    for input in inputs {
-        let pubkey: PublicKey = signing_set.add_key(input.secret_key);
-        let coin = TxOut::new(
-            zatoshis(input.value, "value_zatoshis")?,
-            TransparentAddress::from_pubkey(&pubkey).script().into(),
-        );
-        builder
-            .add_transparent_p2pkh_input(
-                pubkey,
-                OutPoint::new(input.outpoint_hash, input.vout),
-                coin,
-            )
-            .map_err(|_| err("invalid_input", "could not add transparent input"))?;
-    }
+    let signing_set = add_inputs(&mut builder, inputs)?;
 
     for output in outputs {
         let value = zatoshis(output.value.unwrap_or(remainder_value), "value_zatoshis")?;
@@ -363,7 +280,10 @@ pub fn build_sapling_transaction_json(request: &Value) -> Result<Value, BuildErr
     let rng_seed = match request.get("rng_seed") {
         None => None,
         #[cfg(any(test, feature = "deterministic-build-rng"))]
-        Some(_) => Some(read_hex32_as(request, "rng_seed", "invalid_rng_seed")?),
+        Some(_) => Some(
+            read_hex32(request, "rng_seed")
+                .map_err(|(_, message)| err("invalid_rng_seed", &message))?,
+        ),
         #[cfg(not(any(test, feature = "deterministic-build-rng")))]
         Some(_) => {
             return Err(err(
@@ -374,24 +294,8 @@ pub fn build_sapling_transaction_json(request: &Value) -> Result<Value, BuildErr
         }
     };
 
-    let seed_hex = request
-        .get("seed")
-        .and_then(Value::as_str)
-        .ok_or_else(|| err("invalid_request", "seed must be a hex string"))?;
-    let seed =
-        hex::decode(seed_hex.trim()).map_err(|_| err("invalid_seed", "seed is not valid hex"))?;
-    if seed.len() < 32 {
-        return Err(err("invalid_seed", "seed must be at least 32 bytes"));
-    }
-
-    let account_index = request
-        .get("account")
-        .map(|v| v.as_u64().filter(|n| *n <= u64::from(u32::MAX)).ok_or(()))
-        .unwrap_or(Ok(0))
-        .map_err(|_| err("invalid_request", "account must be a u32"))?
-        as u32;
-    let account = AccountId::try_from(account_index)
-        .map_err(|_| err("invalid_request", "account is out of range"))?;
+    let (seed, account) = seed_account(request)?;
+    let seed = seed.ok_or_else(|| err("invalid_request", "seed must be a hex string"))?;
 
     let empty = Vec::new();
     let spend_notes = match request.get("spend_notes") {
@@ -400,7 +304,7 @@ pub fn build_sapling_transaction_json(request: &Value) -> Result<Value, BuildErr
             .as_array()
             .ok_or_else(|| err("invalid_request", "spend_notes must be an array"))?,
     };
-    let inputs = parse_inputs(request)?;
+    let inputs = parse_inputs(request, network, Some(&seed), account)?;
     if spend_notes.is_empty() && inputs.is_empty() {
         return Err(err(
             "invalid_request",
@@ -699,7 +603,7 @@ fn build_generic<P: Parameters + Copy>(
     let mut total_transparent_input: u64 = 0;
     for input in inputs {
         total_transparent_input = total_transparent_input
-            .checked_add(input.value)
+            .checked_add(input.value())
             .ok_or_else(|| err("invalid_request", "total input value overflows"))?;
     }
     let total_input = total_transparent_input

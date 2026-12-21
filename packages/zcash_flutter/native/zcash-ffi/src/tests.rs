@@ -189,39 +189,7 @@ fn free_string_accepts_null_pointer() {
 }
 
 #[test]
-fn transparent_spending_key_is_bound_to_the_requested_child_address() {
-    let seed = cptr(TEST_SEED_HEX);
-    let network = cptr("regtest");
-    let key = result_value(zcash_ffi_seed_to_transparent_spending_key(
-        seed.as_ptr(),
-        network.as_ptr(),
-        0,
-        7,
-        0,
-    ));
-    let xpub = result_value(zcash_ffi_seed_to_transparent_xpub(
-        seed.as_ptr(),
-        network.as_ptr(),
-        0,
-    ));
-    let xpub = cptr(xpub["xpub"].as_str().unwrap());
-    let expected = result_value(zcash_ffi_transparent_address(
-        xpub.as_ptr(),
-        network.as_ptr(),
-        7,
-    ));
-
-    assert_eq!(key["address"], expected["address"]);
-    assert_eq!(key["secret_key"].as_str().unwrap().len(), 64);
-    assert_eq!(key["account_index"], 0);
-    assert_eq!(key["child_index"], 7);
-    assert_eq!(key["scope"], "external");
-    assert!(!key.to_string().contains(TEST_SEED_HEX));
-}
-
-#[test]
 fn transparent_viewing_keys_derive_exact_external_and_internal_children() {
-    let seed = cptr(TEST_SEED_HEX);
     let network = cptr("regtest");
     let viewing = viewing_keys_value(TEST_SEED_HEX, &network, 0);
 
@@ -237,15 +205,12 @@ fn transparent_viewing_keys_derive_exact_external_and_internal_children() {
             7,
             scope_index,
         ));
-        let expected = result_value(zcash_ffi_seed_to_transparent_spending_key(
-            seed.as_ptr(),
-            network.as_ptr(),
-            0,
-            7,
-            scope_index,
-        ));
-
-        assert_eq!(actual["address"], expected["address"]);
+        let expected = if scope == "external" {
+            "tmYEZQD5AkGNLMnKtQi8h8SnUj2cHiuWN4f"
+        } else {
+            "tmTesh2cUREVpvEZwZ6KMdJKmuCksyPTdr5"
+        };
+        assert_eq!(actual["address"], expected);
         assert_eq!(actual["child_index"], 7);
         assert_eq!(actual["scope"], scope);
         assert!(actual.get("secret_key").is_none());
@@ -1808,8 +1773,14 @@ fn transaction_txid_rejects_null_pointer() {
 }
 
 // The keys, txids, seeds, rseeds and anchors below are arbitrary.
-const BUILD_TEST_SECRET_KEY: &str =
-    "1111111111111111111111111111111111111111111111111111111111111111";
+// External child 10000 of the test account, used by the regtest miner.
+const TEST_MINER: &str = r#""address":"tmMPghEcqAviimPwXKJy7tmHqd6hVbw2Z6U","scope":"external","child_index":10000,"script":"76a9148019c50aa498a81609f5940f02e13a4b674fbc6288ac""#;
+#[cfg(any(
+    feature = "transparent-tx-build",
+    feature = "orchard-tx-build",
+    feature = "ironwood-tx-build"
+))]
+const MAIN_MINER: &str = r#""address":"t1MSe6jWdudhfKs5k9gvDFdjjfoW5NsCm4b","scope":"external","child_index":10000,"script":"76a9142727d9eebbf3a3da42861520112e15480f7fdea688ac""#;
 
 fn build_transparent_value(request: &str) -> Value {
     let req = cptr(request);
@@ -1822,17 +1793,17 @@ fn build_transparent_transaction_disabled_in_default_build() {
     let request = format!(
         r#"{{"transparent_build_version":1,"network":"regtest","target_height":10,
                  "fee_zatoshis":10000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"tmEgiuT","value_zatoshis":90000}}]}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     let v = build_transparent_value(&request);
     assert_eq!(v["status"], "error");
     assert_eq!(v["category"], "experimental_feature_disabled");
     assert!(
-        !v.to_string().contains(BUILD_TEST_SECRET_KEY),
-        "disabled build must not echo the supplied secret key"
+        !v.to_string().contains(TEST_SEED_HEX),
+        "disabled build must not echo the supplied seed"
     );
 }
 
@@ -1844,13 +1815,89 @@ fn build_transparent_transaction_disabled_rejects_null_pointer() {
     assert_eq!(v["category"], "null_pointer");
 }
 
-#[cfg(feature = "transparent-tx-build")]
+#[cfg(any(
+    feature = "transparent-tx-build",
+    feature = "orchard-tx-build",
+    feature = "ironwood-tx-build"
+))]
 fn regtest_transparent_address() -> String {
-    use secp256k1::{PublicKey, SecretKey};
-    let sk = SecretKey::from_secret_bytes([0x11u8; 32]).unwrap();
-    let pk = PublicKey::from_secret_key(&sk);
-    let addr = TransparentAddress::from_pubkey(&pk);
-    Address::Transparent(addr).encode(&transparent_build::regtest_params())
+    use zcash_keys::keys::transparent::{
+        AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex,
+    };
+    let params = staged_regtest::params(None);
+    let public = AccountPrivKey::from_seed(
+        &params,
+        &hex::decode(TEST_SEED_HEX).unwrap(),
+        zip32::AccountId::ZERO,
+    )
+    .unwrap()
+    .to_account_pubkey();
+    let child = NonHardenedChildIndex::from_index(10000).unwrap();
+    let address = public
+        .derive_external_ivk()
+        .unwrap()
+        .derive_address(child)
+        .unwrap();
+    Address::Transparent(address).encode(&params)
+}
+
+#[cfg(feature = "transparent-tx-build")]
+fn scoped_transparent_input(internal: bool) -> Value {
+    use zcash_keys::keys::transparent::{
+        AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex,
+    };
+    let params = transparent_build::regtest_params();
+    let public = AccountPrivKey::from_seed(
+        &params,
+        &hex::decode(TEST_SEED_HEX).unwrap(),
+        zip32::AccountId::ZERO,
+    )
+    .unwrap()
+    .to_account_pubkey();
+    let child = NonHardenedChildIndex::from_index(7).unwrap();
+    let address = if internal {
+        public.derive_internal_ivk().unwrap().derive_address(child)
+    } else {
+        public.derive_external_ivk().unwrap().derive_address(child)
+    }
+    .unwrap();
+    let script: zcash_transparent::address::Script = address.script().into();
+    json!({
+        "txid": "01234567".repeat(8), "vout": if internal { 1 } else { 0 },
+        "value_zatoshis": 50000, "script": hex::encode(script.0.0),
+        "address": Address::Transparent(address).encode(&params),
+        "scope": if internal { "internal" } else { "external" }, "child_index": 7,
+    })
+}
+
+#[test]
+#[cfg(feature = "transparent-tx-build")]
+fn transparent_signs_the_observed_external_and_internal_prevouts_without_exporting_keys() {
+    let request = json!({
+        "network": "regtest", "target_height": 10, "fee_zatoshis": 10000,
+        "seed": TEST_SEED_HEX, "account": 0,
+        "inputs": [scoped_transparent_input(false), scoped_transparent_input(true)],
+        "outputs": [{"address": regtest_transparent_address(), "value_zatoshis": 90000}]
+    });
+    let built = build_transparent_value(&request.to_string());
+    assert_eq!(built["status"], "ok");
+    assert!(built.get("secret_key").is_none());
+    assert!(!built.to_string().contains(TEST_SEED_HEX));
+    let tx = read_full_transaction(&hex::decode(built["transaction"].as_str().unwrap()).unwrap())
+        .unwrap();
+    let inputs = tx.transparent_bundle().unwrap().vin();
+    assert_eq!(inputs.len(), 2);
+    for (i, input) in inputs.iter().enumerate() {
+        assert_eq!(input.prevout().n(), i as u32);
+        assert!(input
+            .prevout()
+            .hash()
+            .iter()
+            .rev()
+            .copied()
+            .eq(hex::decode("01234567".repeat(8)).unwrap()));
+        assert!(!input.script_sig().0 .0.is_empty());
+    }
 }
 
 #[test]
@@ -1860,10 +1907,10 @@ fn build_transparent_transaction_builds_signed_regtest_vector() {
     let request = format!(
         r#"{{"transparent_build_version":1,"network":"regtest","target_height":10,
                  "fee_zatoshis":10000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"{to}","value_zatoshis":90000}}]}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_transparent_value(&request);
@@ -1891,8 +1938,8 @@ fn build_transparent_transaction_builds_signed_regtest_vector() {
     assert_eq!(decoded["orchard"]["present"], false);
 
     assert!(
-        !v.to_string().contains(BUILD_TEST_SECRET_KEY),
-        "build output must not echo the signing key"
+        !v.to_string().contains(TEST_SEED_HEX),
+        "build output must not echo the account seed"
     );
 }
 
@@ -1901,19 +1948,14 @@ fn build_transparent_transaction_builds_signed_regtest_vector() {
 #[cfg(feature = "transparent-tx-build")]
 fn decode_reads_v6_transaction_despite_fixed_branch_id_in_reader() {
     let params = transparent_build::regtest_nu63_params();
-    let to = Address::Transparent(TransparentAddress::from_pubkey(&{
-        use secp256k1::{PublicKey, SecretKey};
-        let sk = SecretKey::from_secret_bytes([0x11u8; 32]).unwrap();
-        PublicKey::from_secret_key(&sk)
-    }))
-    .encode(&params);
-
-    let inputs = vec![json!({
-        "txid": "22".repeat(32),
-        "vout": 0,
-        "value_zatoshis": 100000u64,
-        "secret_key": BUILD_TEST_SECRET_KEY,
-    })];
+    let to = regtest_transparent_address();
+    let inputs = transparent_inputs::parse_inputs(
+        &json!({"inputs": [scoped_transparent_input(false),scoped_transparent_input(true)]}),
+        NetworkType::Regtest,
+        Some(&hex::decode(TEST_SEED_HEX).unwrap()),
+        zip32::AccountId::ZERO,
+    )
+    .unwrap();
     let outputs = vec![json!({ "address": to, "value_zatoshis": 90000u64 })];
 
     let built = transparent_build::build_generic(
@@ -1940,7 +1982,7 @@ fn decode_reads_v6_transaction_despite_fixed_branch_id_in_reader() {
     assert_eq!(decoded["txid"], built["txid"]);
     assert_eq!(decoded["consensus_branch_id"], "nu6.3");
     assert_eq!(decoded["consensus_branch_id_hex"], "37a5165b");
-    assert_eq!(decoded["transparent"]["vin"], 1);
+    assert_eq!(decoded["transparent"]["vin"], 2);
     assert_eq!(decoded["transparent"]["vout"], 1);
 }
 
@@ -1951,12 +1993,13 @@ fn nu7_build_is_v6_under_the_nu7_branch_with_its_expiry_delta() {
         BLOSSOM_DEFAULT_TX_EXPIRY_DELTA, NU7_DEFAULT_TX_EXPIRY_DELTA,
     };
 
-    let inputs = vec![json!({
-        "txid": "22".repeat(32),
-        "vout": 0,
-        "value_zatoshis": 100000u64,
-        "secret_key": BUILD_TEST_SECRET_KEY,
-    })];
+    let inputs = transparent_inputs::parse_inputs(
+        &json!({"inputs": [scoped_transparent_input(false),scoped_transparent_input(true)]}),
+        NetworkType::Regtest,
+        Some(&hex::decode(TEST_SEED_HEX).unwrap()),
+        zip32::AccountId::ZERO,
+    )
+    .unwrap();
     let build = |params: zcash_protocol::local_consensus::LocalNetwork| {
         let to = regtest_transparent_address();
         let outputs = vec![json!({ "address": to, "value_zatoshis": 90000u64 })];
@@ -1998,10 +2041,10 @@ fn build_transparent_transaction_is_deterministic() {
     let request = format!(
         r#"{{"transparent_build_version":1,"network":"regtest","target_height":10,
                  "fee_zatoshis":10000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"{to}","value_zatoshis":90000}}]}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let first = build_transparent_value(&request);
@@ -2020,18 +2063,18 @@ fn build_transparent_transaction_rejects_shielded_output_without_echo() {
     let request = format!(
         r#"{{"transparent_build_version":1,"network":"main","target_height":2500000,
                  "fee_zatoshis":10000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{MAIN_MINER}}}],
                  "outputs":[{{"address":"{to}","value_zatoshis":90000}}]}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = sapling,
     );
     let v = build_transparent_value(&request);
     assert_eq!(v["status"], "error");
     assert_eq!(v["category"], "unsupported_shielded_output");
     assert!(
-        !v.to_string().contains(BUILD_TEST_SECRET_KEY),
-        "shielded rejection must not echo the signing key"
+        !v.to_string().contains(TEST_SEED_HEX),
+        "shielded rejection must not echo the account seed"
     );
 }
 
@@ -2042,10 +2085,10 @@ fn build_transparent_transaction_rejects_unbalanced_inputs() {
     let request = format!(
         r#"{{"transparent_build_version":1,"network":"regtest","target_height":10,
                  "fee_zatoshis":10000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"{to}","value_zatoshis":95000}}]}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_transparent_value(&request);
@@ -2055,22 +2098,23 @@ fn build_transparent_transaction_rejects_unbalanced_inputs() {
 
 #[test]
 #[cfg(feature = "transparent-tx-build")]
-fn build_transparent_transaction_rejects_malformed_secret_key_without_echo() {
+fn build_transparent_transaction_rejects_malformed_script_without_echo() {
     let to = regtest_transparent_address();
-    let bad_key = "00".repeat(32);
+    let bad_script = "00".repeat(32);
     let request = format!(
         r#"{{"transparent_build_version":1,"network":"regtest","target_height":10,
                  "fee_zatoshis":10000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000, "scope":"external","child_index":10000,"address":"tmMPghEcqAviimPwXKJy7tmHqd6hVbw2Z6U","script":"{script}"}}],
                  "outputs":[{{"address":"{to}","value_zatoshis":90000}}]}}"#,
         txid = "22".repeat(32),
-        sk = bad_key,
+        script = bad_script,
         to = to,
     );
     let v = build_transparent_value(&request);
     assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "invalid_secret_key");
-    assert!(!v.to_string().contains(&bad_key));
+    assert_eq!(v["category"], "invalid_input");
+    assert!(!v.to_string().contains(&bad_script));
 }
 
 #[test]
@@ -2098,17 +2142,17 @@ fn build_orchard_transaction_disabled_in_default_build() {
     let request = format!(
         r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                  "orchard_tree":"",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "orchard_output":{{"address":"uregtest1"}}}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     let v = build_orchard_value(&request);
     assert_eq!(v["status"], "error");
     assert_eq!(v["category"], "experimental_feature_disabled");
     assert!(
-        !v.to_string().contains(BUILD_TEST_SECRET_KEY),
-        "disabled build must not echo the supplied secret key"
+        !v.to_string().contains(TEST_SEED_HEX),
+        "disabled build must not echo the supplied seed"
     );
 }
 
@@ -2134,12 +2178,12 @@ fn build_orchard_transaction_shields_transparent_input_into_orchard() {
         r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                  "orchard_tree":"{tree}",
                  "rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "orchard_output":{{"address":"{to}"}}}}"#,
         tree = tree_hex,
         seed = "07".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_orchard_value(&request);
@@ -2183,8 +2227,8 @@ fn build_orchard_transaction_shields_transparent_input_into_orchard() {
     assert_eq!(decoded["transparent"]["vin"], 1);
 
     assert!(
-        !v.to_string().contains(BUILD_TEST_SECRET_KEY),
-        "build output must not echo the signing key"
+        !v.to_string().contains(TEST_SEED_HEX),
+        "build output must not echo the account seed"
     );
 }
 
@@ -2197,11 +2241,11 @@ fn build_orchard_transaction_requires_a_supplied_anchor() {
         format!(
             r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                      {anchor}
-                     "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                     "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                      "orchard_output":{{"address":"{to}"}}}}"#,
             anchor = anchor_fields,
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             to = to,
         )
     };
@@ -2245,11 +2289,11 @@ fn build_orchard_transaction_accepts_a_declared_empty_tree() {
     let request = format!(
         r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                  "orchard_tree":"","rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "orchard_output":{{"address":"{to}"}}}}"#,
         seed = "08".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_orchard_value(&request);
@@ -2266,12 +2310,12 @@ fn build_orchard_transaction_refuses_heights_outside_the_pre_activation_window()
         format!(
             r#"{{"orchard_build_version":1,"network":"{network}","target_height":{height},
                      "orchard_tree":"",
-                     "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                     "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{MAIN_MINER}}}],
                      "orchard_output":{{"address":"{to}"}}}}"#,
             network = network,
             height = height,
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             to = "u1placeholder",
         )
     };
@@ -2298,18 +2342,18 @@ fn build_orchard_transaction_refuses_heights_outside_the_pre_activation_window()
 #[cfg(feature = "orchard-tx-build")]
 fn build_orchard_transaction_pays_transparent_change_with_a_fixed_fee() {
     let to = orchard_regtest_unified_address();
-    let change = orchard_build::test_regtest_transparent_address();
+    let change = regtest_transparent_address();
     let (tree_hex, _) = orchard_build::test_tree_fixture(1);
     let request = format!(
         r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                  "orchard_tree":"{tree}","fee_zatoshis":12000,"rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"{change}","value_zatoshis":30000}}],
                  "orchard_output":{{"address":"{to}","value_zatoshis":58000}}}}"#,
         tree = tree_hex,
         seed = "09".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         change = change,
         to = to,
     );
@@ -2326,15 +2370,15 @@ fn build_orchard_transaction_pays_transparent_change_with_a_fixed_fee() {
 #[test]
 #[cfg(feature = "orchard-tx-build")]
 fn build_orchard_transaction_rejects_recipients_that_cannot_receive_orchard() {
-    let transparent = orchard_build::test_regtest_transparent_address();
+    let transparent = regtest_transparent_address();
     let request_to = |address: &str| {
         format!(
             r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                      "orchard_tree":"",
-                     "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                     "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                      "orchard_output":{{"address":"{to}"}}}}"#,
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             to = address,
         )
     };
@@ -2349,11 +2393,11 @@ fn build_orchard_transaction_rejects_recipients_that_cannot_receive_orchard() {
     let request = format!(
         r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                  "orchard_tree":"",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"{to}","value_zatoshis":1000}}],
                  "orchard_output":{{"address":"{to}"}}}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_orchard_value(&request);
@@ -2387,14 +2431,15 @@ fn build_orchard_transaction_rejects_malformed_requests_without_echo() {
     let request = format!(
         r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                  "orchard_tree":"",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000, "scope":"external","child_index":10000,"address":"tmMPghEcqAviimPwXKJy7tmHqd6hVbw2Z6U","script":"{script}"}}],
                  "orchard_output":{{"address":"{to}"}}}}"#,
         txid = "22".repeat(32),
-        sk = "00".repeat(32),
+        script = "00".repeat(32),
         to = to,
     );
     let v = build_orchard_value(&request);
-    assert_eq!(v["category"], "invalid_secret_key", "{v}");
+    assert_eq!(v["category"], "invalid_input", "{v}");
     assert!(!v.to_string().contains(&"00".repeat(32)));
 
     let v = result_value(zcash_ffi_build_orchard_transaction(cptr("{").as_ptr()));
@@ -2409,11 +2454,11 @@ fn build_orchard_transaction_is_deterministic_only_with_a_supplied_seed() {
         format!(
             r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                      "orchard_tree":"",{seed}
-                     "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                     "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                      "orchard_output":{{"address":"{to}"}}}}"#,
             seed = seed_field,
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             to = to,
         )
     };
@@ -2437,11 +2482,11 @@ fn build_orchard_transaction_is_deterministic_only_with_a_supplied_seed() {
 
 #[test]
 #[cfg(feature = "orchard-tx-build")]
-fn the_build_test_key_owns_the_live_proof_miner_address() {
+fn the_test_seed_owns_the_live_proof_miner_address() {
     // The Dart live harness mines to this address.
     assert_eq!(
-        orchard_build::test_regtest_transparent_address(),
-        "tmYjAZFpvdDXTaJrq2WikAntitBNJJo9VSo"
+        regtest_transparent_address(),
+        "tmMPghEcqAviimPwXKJy7tmHqd6hVbw2Z6U"
     );
 }
 
@@ -2465,13 +2510,13 @@ fn build_orchard_transaction_honours_a_staged_regtest_activation_height() {
         format!(
             r#"{{"orchard_build_version":1,"network":"regtest","target_height":{height},
                      "orchard_tree":"","rng_seed":"{seed}",{activation}
-                     "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                     "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                      "orchard_output":{{"address":"{to}"}}}}"#,
             height = height,
             activation = activation,
             seed = "0b".repeat(32),
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             to = to,
         )
     };
@@ -2493,10 +2538,10 @@ fn build_orchard_transaction_honours_a_staged_regtest_activation_height() {
     let main = format!(
         r#"{{"orchard_build_version":1,"network":"main","target_height":3400000,
                  "orchard_tree":"","regtest_nu63_activation_height":100,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{MAIN_MINER}}}],
                  "orchard_output":{{"address":"u1x"}}}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     let v = build_orchard_value(&main);
     assert_eq!(v["category"], "unsupported_activation_override", "{v}");
@@ -2512,11 +2557,11 @@ fn orchard_nu7_build_is_refused_and_pre_nu7_expiry_is_the_blossom_delta() {
     let request: Value = serde_json::from_str(&format!(
         r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                  "orchard_tree":"","rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "orchard_output":{{"address":"{to}"}}}}"#,
         seed = "0d".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     ))
     .expect("request json");
@@ -2547,17 +2592,17 @@ fn build_ironwood_transaction_disabled_in_default_build() {
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "ironwood_output":{{"address":"uregtest1"}}}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     let v = build_ironwood_value(&request);
     assert_eq!(v["status"], "error");
     assert_eq!(v["category"], "experimental_feature_disabled");
     assert!(
-        !v.to_string().contains(BUILD_TEST_SECRET_KEY),
-        "disabled build must not echo the supplied secret key"
+        !v.to_string().contains(TEST_SEED_HEX),
+        "disabled build must not echo the supplied seed"
     );
 }
 
@@ -2583,12 +2628,12 @@ fn build_ironwood_transaction_shields_transparent_input_into_ironwood() {
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}",
                  "rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "ironwood_output":{{"address":"{to}"}}}}"#,
         tree = tree_hex,
         seed = "05".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_ironwood_value(&request);
@@ -2629,8 +2674,8 @@ fn build_ironwood_transaction_shields_transparent_input_into_ironwood() {
     assert_eq!(decoded["transparent"]["vin"], 1);
 
     assert!(
-        !v.to_string().contains(BUILD_TEST_SECRET_KEY),
-        "build output must not echo the signing key"
+        !v.to_string().contains(TEST_SEED_HEX),
+        "build output must not echo the account seed"
     );
 }
 
@@ -2642,7 +2687,8 @@ fn build_ironwood_transaction_pays_multiple_ironwood_recipients() {
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}","rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "ironwood_outputs":[
                    {{"address":"{to}","value_zatoshis":30000}},
                    {{"address":"{to}","value_zatoshis":55000,"memo":"abcd"}}
@@ -2650,7 +2696,6 @@ fn build_ironwood_transaction_pays_multiple_ironwood_recipients() {
         tree = tree_hex,
         seed = "06".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_ironwood_value(&request);
@@ -2672,31 +2717,28 @@ fn ironwood_fee_quote_equals_the_fee_the_build_charges() {
         (
             "one transparent input",
             &format!(
-                r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}]"#,
+                r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}]"#,
                 txid = "22".repeat(32),
-                sk = BUILD_TEST_SECRET_KEY,
             ),
         ),
         (
             "two transparent inputs",
             &format!(
-                r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}},
-                                 {{"txid":"{txid2}","vout":1,"value_zatoshis":70000,"secret_key":"{sk}"}}]"#,
+                r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}},
+                                 {{"txid":"{txid2}","vout":1,"value_zatoshis":70000,{TEST_MINER}}}]"#,
                 txid = "22".repeat(32),
                 txid2 = "33".repeat(32),
-                sk = BUILD_TEST_SECRET_KEY,
             ),
         ),
         (
             "two inputs and a transparent output",
             &format!(
-                r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}},
-                                 {{"txid":"{txid2}","vout":1,"value_zatoshis":70000,"secret_key":"{sk}"}}],
+                r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}},
+                                 {{"txid":"{txid2}","vout":1,"value_zatoshis":70000,{TEST_MINER}}}],
                        "outputs":[{{"address":"{change}","value_zatoshis":10000}}]"#,
                 txid = "22".repeat(32),
                 txid2 = "33".repeat(32),
-                sk = BUILD_TEST_SECRET_KEY,
-                change = ironwood_build::test_regtest_transparent_address(),
+                change = regtest_transparent_address(),
             ),
         ),
     ];
@@ -2706,7 +2748,7 @@ fn ironwood_fee_quote_equals_the_fee_the_build_charges() {
         let request = |quote: bool| {
             format!(
                 r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
-                         "ironwood_tree":"{tree}","rng_seed":"{seed}",{quote}
+                         "ironwood_tree":"{tree}","seed":"{TEST_SEED_HEX}","rng_seed":"{seed}",{quote}
                          {shape},
                          "ironwood_output":{{"address":"{to}"}}}}"#,
                 tree = tree_hex,
@@ -2738,8 +2780,8 @@ fn ironwood_fee_quote_equals_the_fee_the_build_charges() {
         assert!(quoted.get("transaction").is_none(), "{label}: {quoted}");
         assert!(quoted.get("txid").is_none(), "{label}: {quoted}");
         assert!(
-            !quoted.to_string().contains(BUILD_TEST_SECRET_KEY),
-            "{label}: a quote must not echo the signing key"
+            !quoted.to_string().contains(TEST_SEED_HEX),
+            "{label}: a quote must not echo the account seed"
         );
     }
 
@@ -2757,14 +2799,14 @@ fn ironwood_fee_quote_reports_a_shortfall_rather_than_refusing() {
     let request = |quote: bool| {
         format!(
             r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
-                     "ironwood_tree":"{tree}","rng_seed":"{seed}",{quote}
-                     "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":1000,"secret_key":"{sk}"}}],
+                     "ironwood_tree":"{tree}","seed":"{TEST_SEED_HEX}","rng_seed":"{seed}",{quote}
+                     "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":1000,{TEST_MINER}}}],
                      "ironwood_output":{{"address":"{to}"}}}}"#,
             tree = tree_hex,
             seed = "05".repeat(32),
             quote = if quote { r#""quote_only":true,"# } else { "" },
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             to = to,
         )
     };
@@ -2792,11 +2834,11 @@ fn build_ironwood_transaction_requires_a_supplied_anchor() {
         format!(
             r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                      {anchor}
-                     "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                     "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                      "ironwood_output":{{"address":"{to}"}}}}"#,
             anchor = anchor_fields,
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             to = to,
         )
     };
@@ -2840,11 +2882,11 @@ fn build_ironwood_transaction_accepts_a_declared_empty_tree() {
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"","rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "ironwood_output":{{"address":"{to}"}}}}"#,
         seed = "06".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_ironwood_value(&request);
@@ -3009,17 +3051,17 @@ fn read_transaction_memos_gives_no_outputs_for_a_key_they_are_not_for() {
 #[cfg(feature = "ironwood-tx-build")]
 fn ironwood_tx_with_memo(memo_field: &str) -> String {
     let to = regtest_unified_address();
-    let change = ironwood_build::test_regtest_transparent_address();
+    let change = regtest_transparent_address();
     let (tree_hex, _) = ironwood_build::test_tree_fixture(1);
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}","fee_zatoshis":12000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"{change}","value_zatoshis":30000}}],
                  "ironwood_output":{{"address":"{to}","value_zatoshis":58000{memo}}}}}"#,
         tree = tree_hex,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         change = change,
         to = to,
         memo = memo_field,
@@ -3097,18 +3139,18 @@ fn the_empty_memo_reads_as_no_memo() {
 fn an_orchard_memo_this_repo_wrote_is_read_back() {
     let memo = b"an orchard note";
     let to = orchard_regtest_unified_address();
-    let change = orchard_build::test_regtest_transparent_address();
+    let change = regtest_transparent_address();
     let (tree_hex, _) = orchard_build::test_tree_fixture(1);
     let request = format!(
         r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                  "orchard_tree":"{tree}","fee_zatoshis":12000,"rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"{change}","value_zatoshis":30000}}],
                  "orchard_output":{{"address":"{to}","value_zatoshis":58000,"memo":"{memo}"}}}}"#,
         tree = tree_hex,
         seed = "09".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         change = change,
         to = to,
         memo = hex::encode(memo),
@@ -3144,11 +3186,10 @@ fn a_sapling_memo_this_repo_wrote_is_read_back() {
                  "regtest_nu63_activation_height":130,
                  "fee_zatoshis":15000,"seed":"{seed}","account":0,
                  "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,
-                   "secret_key":"{sk}"}}],
+                   {TEST_MINER}}}],
                  "outputs":[{{"address":"{to}","value_zatoshis":85000,"memo":"{memo}"}}]}}"#,
         seed = TEST_SEED_HEX,
         txid = "33".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
         memo = hex::encode(memo),
     );
@@ -3195,17 +3236,17 @@ fn the_same_note_read_under_the_wrong_pool_is_not_found() {
 #[cfg(feature = "ironwood-tx-build")]
 fn build_ironwood_transaction_pays_transparent_change_with_a_fixed_fee() {
     let to = regtest_unified_address();
-    let change = ironwood_build::test_regtest_transparent_address();
+    let change = regtest_transparent_address();
     let (tree_hex, _) = ironwood_build::test_tree_fixture(1);
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}","fee_zatoshis":12000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"{change}","value_zatoshis":30000}}],
                  "ironwood_output":{{"address":"{to}","value_zatoshis":58000,"memo":"{memo}"}}}}"#,
         tree = tree_hex,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         change = change,
         to = to,
         memo = hex::encode(b"ironwood"),
@@ -3238,12 +3279,57 @@ fn transparent_move_request(ironwood_output: &str, seed: Option<&str>) -> String
     format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}"{seed},
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "ironwood_output":{ironwood_output}}}"#,
         tree = tree_hex,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     )
+}
+
+#[test]
+#[cfg(feature = "ironwood-tx-build")]
+fn transparent_ironwood_quote_checks_the_exact_prevout_against_its_account() {
+    let mut request: Value = serde_json::from_str(&transparent_move_request(
+        r#"{"to_internal":true}"#,
+        Some(TEST_SEED_HEX),
+    ))
+    .unwrap();
+    request["quote_only"] = json!(true);
+    let quote = |request: &Value| build_ironwood_value(&request.to_string());
+    assert_eq!(quote(&request)["status"], "ok");
+    for (field, value) in [
+        ("scope", json!("internal")),
+        ("scope", json!("unknown")),
+        ("child_index", json!(10001)),
+        ("child_index", json!(1_u64 << 31)),
+        ("address", json!("tmYEZQD5AkGNLMnKtQi8h8SnUj2cHiuWN4f")),
+        (
+            "script",
+            json!("76a914f7095240ac1b5dfce3be453860112965d0ee599988ac"),
+        ),
+        ("script", json!("51")),
+        ("vout", json!(1_u64 << 32)),
+        ("value_zatoshis", json!(0)),
+        ("secret_key", json!("unexpected")),
+    ] {
+        let mut bad = request.clone();
+        bad["inputs"][0][field] = value;
+        let result = quote(&bad);
+        assert_eq!(result["category"], "invalid_input", "field {field}");
+        assert!(!result.to_string().contains(TEST_SEED_HEX));
+        assert!(!result.to_string().contains("unexpected"));
+        bad["quote_only"] = json!(false);
+        assert_eq!(
+            quote(&bad)["category"],
+            "invalid_input",
+            "build field {field}"
+        );
+    }
+    let mut wrong_account = request.clone();
+    wrong_account["account"] = json!(1);
+    assert_eq!(quote(&wrong_account)["category"], "invalid_input");
+    request["inputs"] = json!([request["inputs"][0], request["inputs"][0]]);
+    assert_eq!(quote(&request)["category"], "invalid_input");
 }
 
 #[cfg(feature = "ironwood-tx-build")]
@@ -3418,14 +3504,13 @@ fn an_ironwood_payment_keeps_an_outgoing_viewing_key_of_its_own() {
 
 #[test]
 #[cfg(feature = "ironwood-tx-build")]
-fn a_shielding_payment_without_the_seed_carries_no_outgoing_viewing_key() {
+fn a_transparent_signing_seed_does_not_enable_outgoing_recovery_for_shielding() {
     use orchard::keys::Scope;
 
-    // Transparent coins signed with their own keys: no account key to use.
     let to = ironwood_build::test_regtest_unified_address(&hex::decode(OTHER_SEED_HEX).unwrap());
     let built = build_ironwood_value(&transparent_move_request(
         &format!(r#"{{"address":"{to}"}}"#),
-        None,
+        Some(TEST_SEED_HEX),
     ));
     assert_eq!(built["status"], "ok", "{built}");
     let bundle = ironwood_bundle_of(&built);
@@ -3491,12 +3576,12 @@ fn build_ironwood_transaction_is_deterministic_with_a_supplied_seed() {
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}","rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "ironwood_output":{{"address":"{to}"}}}}"#,
         tree = tree_hex,
         seed = "07".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let first = build_ironwood_value(&request);
@@ -3512,10 +3597,10 @@ fn build_ironwood_transaction_rejects_a_pre_activation_target_height() {
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"main","target_height":3428142,
                  "ironwood_tree":"",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{MAIN_MINER}}}],
                  "ironwood_output":{{"address":"u1whatever"}}}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     let v = build_ironwood_value(&request);
     assert_eq!(v["category"], "ironwood_not_active", "{v}");
@@ -3532,13 +3617,13 @@ fn build_ironwood_transaction_honours_a_staged_regtest_activation_height() {
         format!(
             r#"{{"ironwood_build_version":1,"network":"regtest","target_height":{height},
                      "ironwood_tree":"","rng_seed":"{seed}",{activation}
-                     "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                     "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                      "ironwood_output":{{"address":"{to}"}}}}"#,
             height = height,
             activation = activation,
             seed = "0c".repeat(32),
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             to = to,
         )
     };
@@ -3558,10 +3643,10 @@ fn build_ironwood_transaction_honours_a_staged_regtest_activation_height() {
     let main = format!(
         r#"{{"ironwood_build_version":1,"network":"main","target_height":3428143,
                  "ironwood_tree":"","regtest_nu63_activation_height":100,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{MAIN_MINER}}}],
                  "ironwood_output":{{"address":"u1x"}}}}"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     let v = build_ironwood_value(&main);
     assert_eq!(v["category"], "unsupported_activation_override", "{v}");
@@ -3579,12 +3664,12 @@ fn ironwood_nu7_build_is_v6_under_the_nu7_branch_with_its_expiry_delta() {
     let request: Value = serde_json::from_str(&format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}","rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "ironwood_output":{{"address":"{to}"}}}}"#,
         tree = tree_hex,
         seed = "0e".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     ))
     .expect("request json");
@@ -3650,16 +3735,16 @@ fn ironwood_nu7_build_is_v6_under_the_nu7_branch_with_its_expiry_delta() {
 #[cfg(feature = "ironwood-tx-build")]
 fn build_ironwood_transaction_rejects_recipients_that_cannot_receive_ironwood() {
     let (tree_hex, _) = ironwood_build::test_tree_fixture(1);
-    let transparent = ironwood_build::test_regtest_transparent_address();
+    let transparent = regtest_transparent_address();
     let request_paying = |to: &str| {
         format!(
             r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                      "ironwood_tree":"{tree}",
-                     "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                     "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                      "ironwood_output":{{"address":"{to}"}}}}"#,
             tree = tree_hex,
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             to = to,
         )
     };
@@ -3674,12 +3759,12 @@ fn build_ironwood_transaction_rejects_recipients_that_cannot_receive_ironwood() 
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}","fee_zatoshis":10000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"{to}","value_zatoshis":30000}}],
                  "ironwood_output":{{"address":"{to}","value_zatoshis":60000}}}}"#,
         tree = tree_hex,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_ironwood_value(&request);
@@ -3701,34 +3786,35 @@ fn build_ironwood_transaction_rejects_malformed_requests_without_echo() {
     let v = build_ironwood_value(r#"{"network":"regtest"}"#);
     assert_eq!(v["category"], "invalid_request");
 
-    let bad_key = "00".repeat(32);
+    let bad_script = "00".repeat(32);
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000, "scope":"external","child_index":10000,"address":"tmMPghEcqAviimPwXKJy7tmHqd6hVbw2Z6U","script":"{script}"}}],
                  "ironwood_output":{{"address":"{to}"}}}}"#,
         tree = tree_hex,
         txid = "22".repeat(32),
-        sk = bad_key,
+        script = bad_script,
         to = to,
     );
     let v = build_ironwood_value(&request);
-    assert_eq!(v["category"], "invalid_secret_key", "{v}");
-    assert!(!v.to_string().contains(&bad_key));
+    assert_eq!(v["category"], "invalid_input", "{v}");
+    assert!(!v.to_string().contains(&bad_script));
 
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}","fee_zatoshis":200000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "ironwood_output":{{"address":"{to}"}}}}"#,
         tree = tree_hex,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_ironwood_value(&request);
     assert_eq!(v["category"], "insufficient_funds", "{v}");
-    assert!(!v.to_string().contains(BUILD_TEST_SECRET_KEY));
+    assert!(!v.to_string().contains(TEST_SEED_HEX));
 }
 
 #[cfg(feature = "ironwood-tx-build")]
@@ -3930,13 +4016,12 @@ fn build_ironwood_transaction_accepts_sapling_payment_without_a_sapling_spend() 
                  "seed":"{seed}","account":0,
                  "spend_params_path":"/nonexistent/spend",
                  "output_params_path":"/nonexistent/output",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "outputs":[{{"address":"{sapling}","value_zatoshis":30000}}],
                  "ironwood_output":{{"address":"{to}","value_zatoshis":60000}}}}"#,
         tree = tree_hex,
         seed = TEST_SEED_HEX,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         sapling = sapling_addr,
         to = to,
     );
@@ -4263,9 +4348,8 @@ fn ironwood_quote_paying(spends: &str, output: &str) -> Value {
 #[cfg(feature = "ironwood-tx-build")]
 fn build_ironwood_transaction_pays_a_tex_address_only_from_transparent_inputs() {
     let transparent = format!(
-        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}]"#,
+        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}]"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     let shielded = format!(
         r#""sapling_spends":[{}]"#,
@@ -4289,9 +4373,8 @@ fn build_ironwood_transaction_pays_a_tex_address_only_from_transparent_inputs() 
 #[cfg(feature = "ironwood-tx-build")]
 fn build_ironwood_transaction_refuses_a_memo_on_a_transparent_output() {
     let transparent = format!(
-        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}]"#,
+        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}]"#,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     for address in [REGTEST_TEX_P2PKH_ADDRESS, REGTEST_TEX_ADDRESS] {
         let v = ironwood_quote_paying(
@@ -4550,12 +4633,12 @@ fn build_ironwood_transaction_refuses_ironwood_change_without_a_spend() {
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}","ironwood_change_zatoshis":1000,
+                 "seed":"{TEST_SEED_HEX}",
                  "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,
-                   "secret_key":"{sk}"}}],
+                   {TEST_MINER}}}],
                  "ironwood_output":{{"address":"{to}"}}}}"#,
         tree = tree_hex,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_ironwood_value(&request);
@@ -4607,7 +4690,7 @@ fn mixed_recipient_ironwood_request(
     proving_params: &str,
 ) -> String {
     let to = regtest_unified_address();
-    let transparent = ironwood_build::test_regtest_transparent_address();
+    let transparent = regtest_transparent_address();
     let (sapling, _, _, _) = ironwood_build::test_sapling_note_fixture(
         &hex::decode(TEST_SEED_HEX).unwrap(),
         1,
@@ -4650,7 +4733,7 @@ fn mixed_recipient_ironwood_request(
 #[cfg(feature = "ironwood-tx-build")]
 fn transparent_payment_ironwood_request(quote_only: bool, payment: u64, change: &str) -> String {
     out_of_pool_payment_ironwood_request(
-        &ironwood_build::test_regtest_transparent_address(),
+        &regtest_transparent_address(),
         quote_only,
         payment,
         change,
@@ -4839,9 +4922,8 @@ fn build_ironwood_transaction_refuses_non_canonical_orchard_migrations() {
     let v = build_ironwood_value(&request_with(
         &format!(
             r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,
-                     "secret_key":"{sk}"}}],"#,
+                     {TEST_MINER}}}],"#,
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
         ),
         &expiry,
     ));
@@ -4850,7 +4932,7 @@ fn build_ironwood_transaction_refuses_non_canonical_orchard_migrations() {
     let v = build_ironwood_value(&request_with(
         &format!(
             r#""outputs":[{{"address":"{t}","value_zatoshis":1000}}],"#,
-            t = ironwood_build::test_regtest_transparent_address(),
+            t = regtest_transparent_address(),
         ),
         &expiry,
     ));
@@ -5039,11 +5121,11 @@ fn build_ironwood_transaction_rejects_orchard_change_without_an_orchard_spend() 
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}","orchard_change_zatoshis":10000,
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "ironwood_output":{{"address":"{to}"}}}}"#,
         tree = tree_hex,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_ironwood_value(&request);
@@ -5058,11 +5140,11 @@ fn build_ironwood_transaction_leaves_the_non_migration_shape_padded() {
     let request = format!(
         r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                  "ironwood_tree":"{tree}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "ironwood_output":{{"address":"{to}"}}}}"#,
         tree = tree_hex,
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_ironwood_value(&request);
@@ -5234,11 +5316,10 @@ fn build_sapling_transaction_shields_a_transparent_input_into_the_pool() {
                  "regtest_nu63_activation_height":130,
                  "fee_zatoshis":15000,"seed":"{seed}","account":0,
                  "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,
-                   "secret_key":"{sk}"}}],
+                   {TEST_MINER}}}],
                  "outputs":[{{"address":"{to}","value_zatoshis":85000}}]}}"#,
         seed = TEST_SEED_HEX,
         txid = "33".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_sapling_value(&request);
@@ -5279,7 +5360,7 @@ fn build_sapling_transaction_shields_a_transparent_input_into_the_pool() {
     assert_eq!(decoded["txid"], v["txid"]);
 
     assert!(
-        !v.to_string().contains(BUILD_TEST_SECRET_KEY),
+        !v.to_string().contains(TEST_SEED_HEX),
         "a build must never echo an input signing key"
     );
     assert!(
@@ -5298,13 +5379,12 @@ fn build_sapling_transaction_tops_a_spend_up_with_a_transparent_input() {
         r#"{{"sapling_build_version":1,"network":"regtest","target_height":10,
                  "fee_zatoshis":10000,"seed":"{seed}","account":0,
                  "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":50000,
-                   "secret_key":"{sk}"}}],
+                   {TEST_MINER}}}],
                  "spend_notes":[{{"value_zatoshis":100000,"recipient":"{recipient}",
                    "rseed":"{rseed}","witness":"{witness}","anchor":"{anchor}"}}],
                  "outputs":[{{"address":"{recipient}","value_zatoshis":140000}}]}}"#,
         seed = TEST_SEED_HEX,
         txid = "34".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         recipient = recipient,
         rseed = rseed_hex,
         witness = witness_hex,
@@ -5347,19 +5427,19 @@ fn build_sapling_transaction_rejects_a_malformed_input_without_echo() {
         r#"{{"sapling_build_version":1,"network":"regtest","target_height":10,
                  "fee_zatoshis":10000,"seed":"{seed}","account":0,
                  "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,
-                   "secret_key":"{sk}"}}],
+                    "scope":"external","child_index":10000,"address":"tmMPghEcqAviimPwXKJy7tmHqd6hVbw2Z6U","script":"{script}"}}],
                  "outputs":[{{"address":"{to}","value_zatoshis":90000}}]}}"#,
         seed = TEST_SEED_HEX,
         txid = "35".repeat(32),
-        sk = "ff".repeat(32),
+        script = "ff".repeat(32),
         to = to,
     );
     let v = build_sapling_value(&request);
     assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "invalid_secret_key");
+    assert_eq!(v["category"], "invalid_input");
     assert!(
         !v.to_string().contains(&"ff".repeat(32)),
-        "a rejected key must not be echoed back"
+        "a rejected script must not be echoed back"
     );
 }
 
@@ -5374,12 +5454,11 @@ fn sapling_fee_quote_equals_the_fee_the_build_charges() {
                      "quote_only":{quote},
                      "seed":"{seed}","account":0,
                      "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,
-                       "secret_key":"{sk}"}}],
+                       {TEST_MINER}}}],
                      "outputs":[{{"address":"{to}"}}]}}"#,
             quote = quote,
             seed = TEST_SEED_HEX,
             txid = "36".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             to = to,
         )
     };
@@ -5419,11 +5498,10 @@ fn sapling_fee_quote_tracks_the_shape_and_not_the_values() {
                      "regtest_nu63_activation_height":130,"quote_only":true,
                      "seed":"{seed}","account":0,
                      "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":1000000,
-                       "secret_key":"{sk}"}}],
+                       {TEST_MINER}}}],
                      "outputs":{outputs}}}"#,
             seed = TEST_SEED_HEX,
             txid = "37".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
             outputs = outputs,
         );
         let v = build_sapling_value(&request);
@@ -5464,11 +5542,10 @@ fn build_sapling_transaction_refuses_two_remainder_outputs() {
                  "regtest_nu63_activation_height":130,
                  "seed":"{seed}","account":0,
                  "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,
-                   "secret_key":"{sk}"}}],
+                   {TEST_MINER}}}],
                  "outputs":[{{"address":"{to}"}},{{"address":"{to}"}}]}}"#,
         seed = TEST_SEED_HEX,
         txid = "38".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_sapling_value(&request);
@@ -5485,11 +5562,10 @@ fn sapling_fee_quote_reports_a_shortfall_as_a_null_rather_than_an_error() {
                  "regtest_nu63_activation_height":130,"quote_only":true,
                  "seed":"{seed}","account":0,
                  "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":1000,
-                   "secret_key":"{sk}"}}],
+                   {TEST_MINER}}}],
                  "outputs":[{{"address":"{to}"}}]}}"#,
         seed = TEST_SEED_HEX,
         txid = "39".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
         to = to,
     );
     let v = build_sapling_value(&request);
@@ -5876,9 +5952,8 @@ fn sapling_quote_paying(spends: &str, output: &str) -> Value {
 #[cfg(feature = "sapling-spend-build")]
 fn build_sapling_transaction_pays_a_tex_address_only_from_transparent_inputs() {
     let transparent = format!(
-        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}]"#,
+        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}]"#,
         txid = "33".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     let shielded = r#""spend_notes":[{"value_zatoshis":100000}]"#;
     let tex = format!(r#"{{"address":"{REGTEST_TEX_ADDRESS}","value_zatoshis":10000}}"#);
@@ -5899,9 +5974,8 @@ fn build_sapling_transaction_pays_a_tex_address_only_from_transparent_inputs() {
 #[cfg(feature = "sapling-spend-build")]
 fn build_sapling_transaction_refuses_a_memo_on_a_transparent_output() {
     let transparent = format!(
-        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}]"#,
+        r#""inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}]"#,
         txid = "33".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     for address in [REGTEST_TEX_P2PKH_ADDRESS, REGTEST_TEX_ADDRESS] {
         let v = sapling_quote_paying(
@@ -6176,12 +6250,12 @@ fn ironwood_build_refuses_an_expired_or_conflicting_recipient() {
         format!(
             r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
                      "ironwood_tree":"{tree}","rng_seed":"{seed}"{extra},
-                     "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                     "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                      "ironwood_output":{{"address":"{to}"}}}}"#,
             tree = tree_hex,
             seed = "05".repeat(32),
             txid = "22".repeat(32),
-            sk = BUILD_TEST_SECRET_KEY,
         )
     };
     let base = regtest_unified_address();
@@ -6222,7 +6296,7 @@ fn ironwood_build_refuses_an_expired_or_conflicting_recipient() {
         let v = build_ironwood_value(&request(&to, extra));
         assert_eq!(v["status"], "error", "{extra}: {v}");
         assert_eq!(v["category"], category, "{extra}: {v}");
-        assert!(!v.to_string().contains(BUILD_TEST_SECRET_KEY));
+        assert!(!v.to_string().contains(TEST_SEED_HEX));
     }
 }
 
@@ -6234,12 +6308,12 @@ fn orchard_build_refuses_an_expired_recipient() {
     let request = format!(
         r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
                  "orchard_tree":"{tree}","rng_seed":"{seed}",
-                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,"secret_key":"{sk}"}}],
+                 "seed":"{TEST_SEED_HEX}",
+                 "inputs":[{{"txid":"{txid}","vout":0,"value_zatoshis":100000,{TEST_MINER}}}],
                  "orchard_output":{{"address":"{to}"}}}}"#,
         tree = tree_hex,
         seed = "07".repeat(32),
         txid = "22".repeat(32),
-        sk = BUILD_TEST_SECRET_KEY,
     );
     let v = build_orchard_value(&request);
     assert_eq!(v["status"], "error", "{v}");

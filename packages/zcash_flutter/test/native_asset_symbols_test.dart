@@ -8,6 +8,8 @@ import 'package:test/test.dart';
 import 'package:zcash_flutter/src/ffi/native_asset_symbols.dart';
 import 'package:zcash_flutter/zcash_flutter.dart';
 
+import 'integration/harness.dart' show kMinerSeedHex;
+
 void main() {
   group('the native-asset table', () {
     test('declares every symbol the bindings look up', () {
@@ -59,29 +61,18 @@ void main() {
     test('derives a viewing-key child through the packaged code asset', () {
       final bindings = ZcashFfiBindings.resolve(const {});
       final viewingKeys = deriveNativeViewingKeys(
-        seedHex: '00' * 32,
-        network: ZcashNetwork.mainnet,
+        seedHex: kMinerSeedHex,
+        network: ZcashNetwork.regtest,
         bindings: bindings,
       );
       final address = deriveNativeTransparentAddressFromViewingKey(
         viewingKeyHex: viewingKeys.transparent.internalIvk!,
-        network: ZcashNetwork.mainnet,
+        network: ZcashNetwork.regtest,
         childIndex: 7,
         scope: ZcashTransparentKeyScope.internal,
         bindings: bindings,
       );
-      final spendingKey = deriveNativeTransparentSpendingKey(
-        seedHex: '00' * 32,
-        network: ZcashNetwork.mainnet,
-        childIndex: 7,
-        scope: ZcashTransparentKeyScope.internal,
-        bindings: bindings,
-      );
-      try {
-        expect(address, spendingKey.address);
-      } finally {
-        spendingKey.destroy();
-      }
+      expect(address, 'tmTesh2cUREVpvEZwZ6KMdJKmuCksyPTdr5');
     });
 
     test('prefers ZCASH_FFI_LIB over the code asset', () {

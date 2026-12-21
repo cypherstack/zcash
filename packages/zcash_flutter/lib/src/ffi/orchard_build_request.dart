@@ -49,6 +49,8 @@ class OrchardAnchorSource {
 String encodeOrchardBuildRequest({
   required String network,
   required int targetHeight,
+  required String seedHex,
+  int account = 0,
   required OrchardAnchorSource anchor,
   required Iterable<TransparentBuildInput> inputs,
   required OrchardBuildOutput orchardOutput,
@@ -63,6 +65,8 @@ String encodeOrchardBuildRequest({
     'orchard_build_version': orchardBuildRequestVersion,
     'network': network,
     'target_height': targetHeight,
+    'seed': seedHex,
+    'account': account,
     'expiry_height': ?expiryHeight,
     'regtest_nu63_activation_height': ?regtestNu63ActivationHeight,
     'current_unix_time': ?currentUnixTime,

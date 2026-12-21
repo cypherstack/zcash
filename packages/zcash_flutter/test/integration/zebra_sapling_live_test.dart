@@ -105,12 +105,7 @@ void main() {
         );
         final coinbase = matured.first;
         final inputs = [
-          TransparentBuildInput(
-            txid: coinbase.txid,
-            vout: coinbase.outputIndex,
-            valueZatoshis: coinbase.satoshis,
-            secretKeyHex: kIronwoodProofMinerSecretKeyHex,
-          ),
+          TransparentBuildInput(utxo: coinbase, receiver: kMinerReceiver),
         ];
         final quote = quoteNativeSaplingFee(
           network: ZcashNetwork.regtest,

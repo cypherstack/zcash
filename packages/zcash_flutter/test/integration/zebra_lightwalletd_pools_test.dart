@@ -123,14 +123,8 @@ void main() {
           targetHeight: tip + 1,
           regtestNu63ActivationHeight: nu63Activation,
           anchor: OrchardAnchorSource.tree(treeState.orchard?.finalState ?? ''),
-          inputs: [
-            TransparentBuildInput(
-              txid: coin.txid,
-              vout: coin.outputIndex,
-              valueZatoshis: coin.satoshis,
-              secretKeyHex: kIronwoodProofMinerSecretKeyHex,
-            ),
-          ],
+          seedHex: kMinerSeedHex,
+          inputs: [TransparentBuildInput(utxo: coin, receiver: kMinerReceiver)],
           orchardOutput: const OrchardBuildOutput(
             address: kIronwoodProofUnifiedAddress,
           ),
@@ -167,14 +161,7 @@ void main() {
           targetHeight: tip + 1,
           regtestNu63ActivationHeight: nu63Activation,
           seedHex: _testSeedHex,
-          inputs: [
-            TransparentBuildInput(
-              txid: coin.txid,
-              vout: coin.outputIndex,
-              valueZatoshis: coin.satoshis,
-              secretKeyHex: kIronwoodProofMinerSecretKeyHex,
-            ),
-          ],
+          inputs: [TransparentBuildInput(utxo: coin, receiver: kMinerReceiver)],
           outputs: [SaplingBuildOutput(address: _saplingAddress(ffiLib))],
           spendParamsPath: spendParams,
           outputParamsPath: outputParams,
@@ -761,14 +748,7 @@ SaplingBuildResult _buildSaplingShield(
     targetHeight: targetHeight,
     regtestNu63ActivationHeight: nu63Activation,
     seedHex: _testSeedHex,
-    inputs: [
-      TransparentBuildInput(
-        txid: coin.txid,
-        vout: coin.outputIndex,
-        valueZatoshis: coin.satoshis,
-        secretKeyHex: kIronwoodProofMinerSecretKeyHex,
-      ),
-    ],
+    inputs: [TransparentBuildInput(utxo: coin, receiver: kMinerReceiver)],
     outputs: [SaplingBuildOutput(address: _saplingAddress(ffiLib))],
     spendParamsPath: spendParams,
     outputParamsPath: outputParams,

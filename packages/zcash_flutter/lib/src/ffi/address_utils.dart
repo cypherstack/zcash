@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:zcash/zcash.dart';
 
@@ -75,45 +74,6 @@ class UnifiedAddressSet {
 }
 
 enum ZcashTransparentKeyScope { external, internal }
-
-/// Ephemeral transparent signing material. This object deliberately has no
-/// JSON/serialization API and redacts its secret from [toString]. Call
-/// [destroy] as soon as the native builder has consumed the key.
-final class ZcashTransparentSpendingKey {
-  ZcashTransparentSpendingKey._({
-    required this.address,
-    required this.accountIndex,
-    required this.childIndex,
-    required this.scope,
-    required Uint8List secretBytes,
-  }) : _secretBytes = secretBytes;
-
-  final String address;
-  final int accountIndex;
-  final int childIndex;
-  final ZcashTransparentKeyScope scope;
-  final Uint8List _secretBytes;
-  bool _destroyed = false;
-
-  String get secretKeyHex {
-    if (_destroyed) {
-      throw StateError('transparent spending key has been destroyed');
-    }
-    return _secretBytes
-        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-        .join();
-  }
-
-  void destroy() {
-    _secretBytes.fillRange(0, _secretBytes.length, 0);
-    _destroyed = true;
-  }
-
-  @override
-  String toString() =>
-      'ZcashTransparentSpendingKey(address: $address, account: $accountIndex, '
-      'child: $childIndex, scope: ${scope.name}, secret: <redacted>)';
-}
 
 /// [seedHex] is the 64-byte BIP 39 seed in hex, not the phrase.
 Future<UnifiedAddressSet> deriveAddress({
@@ -349,69 +309,6 @@ String deriveNativeTransparentAddressFromViewingKey({
   );
 }
 
-ZcashTransparentSpendingKey deriveNativeTransparentSpendingKey({
-  required String seedHex,
-  required ZcashNetwork network,
-  int accountIndex = 0,
-  int childIndex = 0,
-  ZcashTransparentKeyScope scope = ZcashTransparentKeyScope.external,
-  ZcashFfiBindings? bindings,
-}) {
-  _checkUint32Index(accountIndex, 'accountIndex');
-  _checkUint32Index(childIndex, 'childIndex');
-  final ffi = bindings ?? ZcashFfiBindings.instance;
-  final raw = ffi.seedToTransparentSpendingKey(
-    seedHex,
-    network._ffiParam,
-    accountIndex,
-    childIndex,
-    scope.index,
-  );
-  final json = parseNativeJsonObject(
-    raw,
-    context: 'seed_to_transparent_spending_key/DynamicLibrary',
-    redactSensitive: [seedHex],
-  );
-  final secret = requiredNativeStringFromObject(
-    json,
-    'secret_key',
-    context: 'seed_to_transparent_spending_key/DynamicLibrary',
-  );
-  if (secret.length != 64 || !RegExp(r'^[0-9a-fA-F]+$').hasMatch(secret)) {
-    throw const FormatException('native transparent spending key is malformed');
-  }
-  final nativeScope = requiredNativeStringFromObject(
-    json,
-    'scope',
-    context: 'seed_to_transparent_spending_key/DynamicLibrary',
-  );
-  if (nativeScope != scope.name) {
-    throw StateError('native transparent spending-key scope mismatch');
-  }
-  return ZcashTransparentSpendingKey._(
-    address: requiredNativeStringFromObject(
-      json,
-      'address',
-      context: 'seed_to_transparent_spending_key/DynamicLibrary',
-    ),
-    accountIndex: _requiredNativeInt(
-      json,
-      'account_index',
-      context: 'seed_to_transparent_spending_key/DynamicLibrary',
-    ),
-    childIndex: _requiredNativeInt(
-      json,
-      'child_index',
-      context: 'seed_to_transparent_spending_key/DynamicLibrary',
-    ),
-    scope: scope,
-    secretBytes: Uint8List.fromList([
-      for (var offset = 0; offset < secret.length; offset += 2)
-        int.parse(secret.substring(offset, offset + 2), radix: 16),
-    ]),
-  );
-}
-
 bool isValidAddress(String addr, ZcashNetwork network) {
   try {
     decodeNativeAddress(address: addr, network: network);
@@ -518,6 +415,8 @@ ZcashTransactionId transactionTxid({
 TransparentBuildResult buildNativeTransparentTransaction({
   required ZcashNetwork network,
   required int targetHeight,
+  required String seedHex,
+  int account = 0,
   required int feeZatoshis,
   required Iterable<TransparentBuildInput> inputs,
   required Iterable<TransparentBuildOutput> outputs,
@@ -535,6 +434,8 @@ TransparentBuildResult buildNativeTransparentTransaction({
   final requestJson = encodeTransparentBuildRequest(
     network: network._ffiParam,
     targetHeight: targetHeight,
+    seedHex: seedHex,
+    account: account,
     feeZatoshis: feeZatoshis,
     inputs: inputs,
     outputs: outputs,
@@ -543,7 +444,7 @@ TransparentBuildResult buildNativeTransparentTransaction({
   final json = parseNativeJsonObject(
     raw,
     context: 'build_transparent_transaction/DynamicLibrary',
-    redactSensitive: [for (final input in inputs) input.secretKeyHex],
+    redactSensitive: [seedHex],
   );
   return TransparentBuildResult.fromJson(json);
 }
@@ -591,7 +492,7 @@ SaplingBuildResult buildNativeSaplingTransaction({
   final json = parseNativeJsonObject(
     raw,
     context: 'build_sapling_transaction/DynamicLibrary',
-    redactSensitive: [seedHex, for (final input in inputs) input.secretKeyHex],
+    redactSensitive: [seedHex],
   );
   return SaplingBuildResult.fromJson(json);
 }
@@ -634,7 +535,7 @@ SaplingFeeQuote quoteNativeSaplingFee({
   final json = parseNativeJsonObject(
     raw,
     context: 'build_sapling_transaction/DynamicLibrary',
-    redactSensitive: [seedHex, for (final input in inputs) input.secretKeyHex],
+    redactSensitive: [seedHex],
   );
   return SaplingFeeQuote.fromJson(json);
 }
@@ -674,6 +575,8 @@ int _unixSeconds(DateTime? now) =>
 OrchardBuildResult buildNativeOrchardTransaction({
   required ZcashNetwork network,
   required int targetHeight,
+  required String seedHex,
+  int account = 0,
   required OrchardAnchorSource anchor,
   required Iterable<TransparentBuildInput> inputs,
   required OrchardBuildOutput orchardOutput,
@@ -699,6 +602,8 @@ OrchardBuildResult buildNativeOrchardTransaction({
   final requestJson = encodeOrchardBuildRequest(
     network: network._ffiParam,
     targetHeight: targetHeight,
+    seedHex: seedHex,
+    account: account,
     anchor: anchor,
     inputs: inputs,
     orchardOutput: orchardOutput,
@@ -714,7 +619,7 @@ OrchardBuildResult buildNativeOrchardTransaction({
     raw,
     context: 'build_orchard_transaction/DynamicLibrary',
     redactSensitive: [
-      for (final input in inputs) input.secretKeyHex,
+      seedHex,
       if (orchardOutput.outgoingViewingKeyHex != null)
         orchardOutput.outgoingViewingKeyHex!,
     ],
@@ -784,7 +689,6 @@ IronwoodBuildResult buildNativeIronwoodTransaction({
     raw,
     context: 'build_ironwood_transaction/DynamicLibrary',
     redactSensitive: [
-      for (final input in inputs) input.secretKeyHex,
       if (ironwoodOutput.outgoingViewingKeyHex != null)
         ironwoodOutput.outgoingViewingKeyHex!,
       for (final output in additionalIronwoodOutputs)
@@ -855,7 +759,6 @@ IronwoodFeeQuote quoteNativeIronwoodFee({
     raw,
     context: 'quote_ironwood_fee/DynamicLibrary',
     redactSensitive: [
-      for (final input in inputs) input.secretKeyHex,
       if (ironwoodOutput.outgoingViewingKeyHex != null)
         ironwoodOutput.outgoingViewingKeyHex!,
       for (final output in additionalIronwoodOutputs)

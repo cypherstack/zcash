@@ -5,7 +5,11 @@ import 'package:test/test.dart';
 import 'package:zcash_flutter/zcash_flutter.dart';
 
 import 'integration/harness.dart'
-    show kIronwoodProofMinerAddress, kIronwoodProofMinerSecretKeyHex;
+    show
+        kIronwoodProofMinerAddress,
+        kMinerReceiver,
+        kMinerScript,
+        kMinerSeedHex;
 
 void main() {
   test(
@@ -103,33 +107,44 @@ void main() {
 
   test('a transparent sweep shields the last zatoshi after the fee', () {
     final txid = '22' * 32;
-    ShieldingPreparedSend sweep(int value) => prepareNativeShieldingSend(
-      network: ZcashNetwork.regtest,
-      destination: ShieldingDestination.ironwood,
-      toInternalAddress: true,
-      seedHex: '00' * 64,
-      targetHeight: 101,
-      regtestNu63ActivationHeight: 100,
-      ironwoodAnchor: const IronwoodAnchorSource.anchor(
-        orchardFamilyEmptyTreeRootHex,
+    ShieldingPreparedSend sweep(int value, {String script = kMinerScript}) =>
+        prepareNativeShieldingSend(
+          network: ZcashNetwork.regtest,
+          destination: ShieldingDestination.ironwood,
+          toInternalAddress: true,
+          seedHex: kMinerSeedHex,
+          targetHeight: 101,
+          regtestNu63ActivationHeight: 100,
+          ironwoodAnchor: const IronwoodAnchorSource.anchor(
+            orchardFamilyEmptyTreeRootHex,
+          ),
+          coins: TransparentCoinSet.fromUtxos(
+            chainHeight: 100,
+            coinbaseOutpoints: {'$txid:1'},
+            utxos: [
+              for (final index in [0, 1])
+                AddressUtxo(
+                  address: kIronwoodProofMinerAddress,
+                  txid: txid,
+                  outputIndex: index,
+                  script: script,
+                  satoshis: value,
+                  height: 99,
+                ),
+            ],
+          ),
+          receivers: const [kMinerReceiver],
+          allowExperimentalBuild: true,
+        );
+    expect(
+      () => sweep(15001, script: '51'),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          allOf(contains('invalid_input'), isNot(contains(kMinerSeedHex))),
+        ),
       ),
-      coins: TransparentCoinSet.fromUtxos(
-        chainHeight: 100,
-        coinbaseOutpoints: {'$txid:1'},
-        utxos: [
-          for (final index in [0, 1])
-            AddressUtxo(
-              address: kIronwoodProofMinerAddress,
-              txid: txid,
-              outputIndex: index,
-              script: '76a914fc7250a211deddc70ee5a2738de5f07817351cef88ac',
-              satoshis: value,
-              height: 99,
-            ),
-        ],
-      ),
-      signingKeyForCoin: (_) => kIronwoodProofMinerSecretKeyHex,
-      allowExperimentalBuild: true,
     );
     expect(() => sweep(15000), throwsA(isA<TransparentSelectionException>()));
     final built = sweep(15001);
@@ -139,6 +154,7 @@ void main() {
       txHex: built.transactionHex,
       network: ZcashNetwork.regtest,
     );
+    expect(tx.transparent.inputs.single.prevoutTxid, txid);
     expect(tx.transparent.inputs.single.prevoutIndex, 0);
     expect(tx.transparent.outputs, isEmpty);
     expect(tx.ironwood.present, isTrue);

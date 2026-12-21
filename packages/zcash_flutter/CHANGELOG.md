@@ -157,10 +157,9 @@
   each output's address, script and value.
 - `deriveNativeTransparentAddressFromViewingKey` derives an external or
   internal (`ZcashTransparentKeyScope`) transparent address from an
-  incoming viewing key, and `deriveNativeTransparentSpendingKey` the
-  spending key of one child from the seed, as a
-  `ZcashTransparentSpendingKey`, which redacts its secret in `toString`
-  and zeroes it on `destroy`. `UnifiedAddressSet` reports `requestedIndex`
+  incoming viewing key. The native builders derive transparent signing
+  keys from the account seed and check the receiver and previous output
+  script for each input. `UnifiedAddressSet` reports `requestedIndex`
   and `nextValidIndex`, the diversifier index asked for and the one the
   address was derived at.
 - `prepareNativeSaplingPayment` builds a payment from Sapling notes to an

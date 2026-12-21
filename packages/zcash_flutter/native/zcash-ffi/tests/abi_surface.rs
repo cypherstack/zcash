@@ -29,7 +29,6 @@ const EXPECTED_SYMBOLS: &[&str] = &[
     "zcash_ffi_seed_to_account_ufvk",
     "zcash_ffi_seed_to_sapling_spending_key",
     "zcash_ffi_seed_to_transparent_xpub",
-    "zcash_ffi_seed_to_transparent_spending_key",
     "zcash_ffi_seed_to_viewing_keys",
     "zcash_ffi_solve_equihash",
     "zcash_ffi_transaction_txid",

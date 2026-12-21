@@ -102,14 +102,7 @@ void main() {
       targetHeight: tip + 1,
       regtestNu63ActivationHeight: nu63Activation,
       seedHex: _testSeedHex,
-      inputs: [
-        TransparentBuildInput(
-          txid: coin.txid,
-          vout: coin.outputIndex,
-          valueZatoshis: coin.satoshis,
-          secretKeyHex: kIronwoodProofMinerSecretKeyHex,
-        ),
-      ],
+      inputs: [TransparentBuildInput(utxo: coin, receiver: kMinerReceiver)],
       outputs: [SaplingBuildOutput(address: saplingAddress!)],
       spendParamsPath: provingParameters!.spendParamsPath,
       outputParamsPath: provingParameters!.outputParamsPath,

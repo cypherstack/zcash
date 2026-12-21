@@ -19,7 +19,7 @@ enum ShieldingRefusal {
 
   invalidMemo,
 
-  missingSigningKey,
+  unknownReceiver,
 
   planBuildMismatch,
 }
@@ -70,12 +70,12 @@ ShieldingPreparedSend prepareNativeShieldingSend({
   String toAddress = '',
   bool toInternalAddress = false,
   required int targetHeight,
-  required String Function(TrackedTransparentCoin coin) signingKeyForCoin,
+  required Iterable<ZcashTransparentReceiver> receivers,
+  required String seedHex,
   int? amountZatoshis,
   IronwoodAnchorSource? ironwoodAnchor,
   String? spendParamsPath,
   String? outputParamsPath,
-  String? seedHex,
   int account = 0,
   int? maxCoins,
   Uint8List? memo,
@@ -95,7 +95,7 @@ ShieldingPreparedSend prepareNativeShieldingSend({
   if (toInternalAddress) {
     if (toAddress.isNotEmpty ||
         destination != ShieldingDestination.ironwood ||
-        (seedHex ?? '').isEmpty) {
+        seedHex.isEmpty) {
       throw ShieldingException(
         ShieldingRefusal.invalidRecipient,
         'a shielding transaction to the internal address shields into '
@@ -140,28 +140,21 @@ ShieldingPreparedSend prepareNativeShieldingSend({
     );
   }
 
-  final keys = <String, String>{};
-  String keyFor(TrackedTransparentCoin coin) {
-    final key = keys[coin.outpoint] ??= signingKeyForCoin(coin);
-    if (key.isEmpty) {
-      throw ShieldingException(
-        ShieldingRefusal.missingSigningKey,
-        'no signing key was supplied for one of the selected coins, so the '
-        'transaction could be built and never signed',
-      );
-    }
-    return key;
-  }
-
+  final byAddress = {
+    for (final receiver in receivers) receiver.address: receiver,
+  };
   List<TransparentBuildInput> inputsFor(
     Iterable<TrackedTransparentCoin> chosen,
   ) => [
     for (final coin in chosen)
       TransparentBuildInput(
-        txid: coin.utxo.txid,
-        vout: coin.utxo.outputIndex,
-        valueZatoshis: coin.satoshis,
-        secretKeyHex: keyFor(coin),
+        utxo: coin.utxo,
+        receiver:
+            byAddress[coin.utxo.address] ??
+            (throw ShieldingException(
+              ShieldingRefusal.unknownReceiver,
+              'a selected transparent coin has no known receiver',
+            )),
       ),
   ];
 
@@ -195,7 +188,7 @@ ShieldingPreparedSend prepareNativeShieldingSend({
           network: network,
           targetHeight: targetHeight,
           regtestNu63ActivationHeight: regtestNu63ActivationHeight,
-          seedHex: seedHex ?? '',
+          seedHex: seedHex,
           account: account,
           inputs: inputs,
           outputs: [SaplingBuildOutput(address: toAddress, memoHex: memoHex)],
@@ -215,7 +208,6 @@ ShieldingPreparedSend prepareNativeShieldingSend({
         );
 
   final inputs = inputsFor(selection.coins);
-  final secrets = [for (final input in inputs) input.secretKeyHex];
 
   final String transactionHex;
   final String txid;
@@ -254,7 +246,7 @@ ShieldingPreparedSend prepareNativeShieldingSend({
         targetHeight: targetHeight,
         regtestNu63ActivationHeight: regtestNu63ActivationHeight,
         feeZatoshis: selection.feeZatoshis,
-        seedHex: seedHex ?? '',
+        seedHex: seedHex,
         account: account,
         inputs: inputs,
         outputs: [
@@ -295,11 +287,6 @@ ShieldingPreparedSend prepareNativeShieldingSend({
       'chose ${selection.amountZatoshis}',
     );
   }
-  assert(
-    !secrets.any((key) => key.isNotEmpty && transactionHex.contains(key)),
-    'a signing key must never appear in a transaction artifact',
-  );
-
   return ShieldingPreparedSend(
     destination: destination,
     selection: selection,

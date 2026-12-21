@@ -63,14 +63,8 @@ void main() {
                 )).orchard?.finalState ??
                 '',
           ),
-          inputs: [
-            TransparentBuildInput(
-              txid: coin.txid,
-              vout: coin.outputIndex,
-              valueZatoshis: coin.satoshis,
-              secretKeyHex: kIronwoodProofMinerSecretKeyHex,
-            ),
-          ],
+          seedHex: kMinerSeedHex,
+          inputs: [TransparentBuildInput(utxo: coin, receiver: kMinerReceiver)],
           orchardOutput: const OrchardBuildOutput(
             address: kIronwoodProofUnifiedAddress,
           ),

@@ -135,7 +135,8 @@ void main() {
           coins: coins,
           toAddress: kIronwoodProofUnifiedAddress,
           targetHeight: tip + 1,
-          signingKeyForCoin: (coin) => kIronwoodProofMinerSecretKeyHex,
+          receivers: const [kMinerReceiver],
+          seedHex: kMinerSeedHex,
           ironwoodAnchor: IronwoodAnchorSource.tree(
             treeState.ironwood?.finalState ?? '',
           ),
@@ -330,7 +331,8 @@ void main() {
             coins: coins,
             toAddress: kIronwoodProofUnifiedAddress,
             targetHeight: tip + 1,
-            signingKeyForCoin: (coin) => kIronwoodProofMinerSecretKeyHex,
+            receivers: const [kMinerReceiver],
+            seedHex: kMinerSeedHex,
             ironwoodAnchor: IronwoodAnchorSource.tree(
               treeState.ironwood?.finalState ?? '',
             ),
@@ -1426,7 +1428,8 @@ Future<ShieldingPreparedSend> _sweepIntoIronwood(
     coins: coins,
     toAddress: kIronwoodProofUnifiedAddress,
     targetHeight: tip + 1,
-    signingKeyForCoin: (coin) => kIronwoodProofMinerSecretKeyHex,
+    receivers: const [kMinerReceiver],
+    seedHex: kMinerSeedHex,
     ironwoodAnchor: IronwoodAnchorSource.tree(
       treeState.ironwood?.finalState ?? '',
     ),

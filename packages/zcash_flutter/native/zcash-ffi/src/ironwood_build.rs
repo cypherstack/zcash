@@ -1,5 +1,6 @@
 use super::parse_network_type_label;
 use super::prover_shims::{BuildRng, NoProver};
+use super::transparent_inputs::{add_inputs, parse_inputs, seed_account, ParsedInput};
 use orchard::tree::MerkleHashOrchard;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
@@ -7,7 +8,6 @@ use sapling::value::NoteValue;
 use sapling::{
     Anchor as SaplingAnchor, IncrementalWitness, MerklePath, Note as SaplingNote, Rseed,
 };
-use secp256k1::{PublicKey, SecretKey};
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::path::Path;
@@ -24,7 +24,6 @@ use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{Zatoshis, MAX_MONEY};
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
-use zcash_transparent::bundle::{OutPoint, TxOut};
 use zip32::AccountId;
 
 const IRONWOOD_BUILD_VERSION: u64 = 1;
@@ -50,13 +49,6 @@ impl AnchorSource {
             AnchorSource::Tree => "tree",
         }
     }
-}
-
-struct ParsedInput {
-    outpoint_hash: [u8; 32],
-    vout: u32,
-    value: u64,
-    secret_key: SecretKey,
 }
 
 struct ParsedOutput {
@@ -205,6 +197,14 @@ struct ParsedRequest {
     account: AccountId,
     sapling_params: Option<SaplingParams>,
     quote_only: bool,
+}
+
+impl ParsedRequest {
+    fn spends_shielded(&self) -> bool {
+        !self.sapling_spends.is_empty()
+            || !self.orchard_spends.is_empty()
+            || !self.ironwood_spends.is_empty()
+    }
 }
 
 pub(crate) fn regtest_params(nu6_3: Option<u32>) -> LocalNetwork {
@@ -452,48 +452,8 @@ fn parse_request(request: &Value) -> Result<ParsedRequest, BuildError> {
         }
     };
 
-    let empty = Vec::new();
-    let raw_inputs = match request.get("inputs") {
-        None => &empty,
-        Some(v) => v
-            .as_array()
-            .ok_or_else(|| err("invalid_request", "inputs must be an array"))?,
-    };
-    let mut inputs = Vec::with_capacity(raw_inputs.len());
-    for input in raw_inputs {
-        if !input.is_object() {
-            return Err(err("invalid_request", "each input must be a JSON object"));
-        }
-        let txid = read_hex_32(input, "txid", "invalid_txid")?;
-        let vout = input
-            .get("vout")
-            .and_then(Value::as_u64)
-            .filter(|v| *v <= u64::from(u32::MAX))
-            .ok_or_else(|| err("invalid_request", "vout must be a u32"))? as u32;
-        let value = read_zatoshis(input, "value_zatoshis")?;
-        if value == 0 {
-            return Err(err(
-                "invalid_request",
-                "input value_zatoshis must be positive",
-            ));
-        }
-        let sk_bytes = read_hex_32(input, "secret_key", "invalid_secret_key")?;
-        let secret_key = SecretKey::from_secret_bytes(sk_bytes).map_err(|_| {
-            err(
-                "invalid_secret_key",
-                "secret_key is not a valid secp256k1 key",
-            )
-        })?;
-        // OutPoint hash is the txid in internal (reversed display) byte order.
-        let mut outpoint_hash = txid;
-        outpoint_hash.reverse();
-        inputs.push(ParsedInput {
-            outpoint_hash,
-            vout,
-            value,
-            secret_key,
-        });
-    }
+    let (seed, account) = seed_account(request)?;
+    let inputs = parse_inputs(request, network, seed.as_deref(), account)?;
 
     let mut outputs = Vec::new();
     if let Some(raw) = request.get("outputs") {
@@ -634,32 +594,6 @@ fn parse_request(request: &Value) -> Result<ParsedRequest, BuildError> {
                  orchard_spends, or ironwood_spends",
         ));
     }
-
-    let seed = match request.get("seed") {
-        None => None,
-        Some(v) => {
-            let seed_hex = v
-                .as_str()
-                .ok_or_else(|| err("invalid_request", "seed must be a hex string"))?;
-            let bytes = hex::decode(seed_hex.trim())
-                .map_err(|_| err("invalid_seed", "seed is not valid hex"))?;
-            if bytes.len() < 32 {
-                return Err(err("invalid_seed", "seed must be at least 32 bytes"));
-            }
-            Some(bytes)
-        }
-    };
-    let account_index = request
-        .get("account")
-        .map(|v| {
-            v.as_u64()
-                .filter(|a| *a <= u64::from(u32::MAX))
-                .ok_or_else(|| err("invalid_request", "account must be a u32"))
-        })
-        .transpose()?
-        .unwrap_or(0) as u32;
-    let account = AccountId::try_from(account_index)
-        .map_err(|_| err("invalid_request", "account index is out of range"))?;
 
     let sapling_params = match (
         request.get("spend_params_path").and_then(Value::as_str),
@@ -952,7 +886,6 @@ fn populate<P: Parameters + Copy>(
     if let Some(expiry) = req.expiry_height {
         builder = builder.with_expiry_height(BlockHeight::from_u32(expiry));
     }
-    let mut signing_set = TransparentSigningSet::new();
     let mut sapling_keys = Vec::new();
     let mut sapling_ovk = None;
     let mut orchard_keys = Vec::new();
@@ -1015,28 +948,12 @@ fn populate<P: Parameters + Copy>(
         sapling_keys = sapling.keys;
     }
 
-    for input in &req.inputs {
-        let pubkey: PublicKey = signing_set.add_key(input.secret_key);
-        let coin = TxOut::new(
-            zatoshis(input.value, "value_zatoshis")?,
-            TransparentAddress::from_pubkey(&pubkey).script().into(),
-        );
-        builder
-            .add_transparent_p2pkh_input(
-                pubkey,
-                OutPoint::new(input.outpoint_hash, input.vout),
-                coin,
-            )
-            .map_err(|_| err("invalid_input", "could not add transparent input"))?;
-    }
+    let signing_set = add_inputs(&mut builder, &req.inputs)?;
 
-    let shielded_spends = !req.sapling_spends.is_empty()
-        || !req.orchard_spends.is_empty()
-        || !req.ironwood_spends.is_empty();
     for output in &req.outputs {
         match decode_output_address(&params, &output.address)? {
             // ZIP 320: a TEX address is paid only from transparent inputs.
-            OutputDestination::Tex(_) if shielded_spends => {
+            OutputDestination::Tex(_) if req.spends_shielded() => {
                 return Err(err(
                     "tex_from_shielded_inputs",
                     "a TEX address is paid only from transparent inputs (ZIP 320), \
@@ -1649,7 +1566,7 @@ where
     let transparent_input_total: u64 = req
         .inputs
         .iter()
-        .try_fold(0u64, |acc, i| acc.checked_add(i.value))
+        .try_fold(0u64, |acc, i| acc.checked_add(i.value()))
         .ok_or_else(|| err("invalid_request", "total input value overflows"))?;
     let sapling_input_total: u64 = req
         .sapling_spends
@@ -1889,7 +1806,9 @@ fn ironwood_destination<P: Parameters + Copy>(
     let recipient = ironwood_recipient(params, builder, req, output)?;
     let ovk = match &output.ovk {
         Some(ovk) => Some(ovk.clone()),
-        None => external_ironwood_ovk(*params, req)?,
+        None if req.spends_shielded() => external_ironwood_ovk(*params, req)?,
+        // A seed supplied only to sign transparent inputs does not grant outgoing recovery.
+        None => None,
     };
     Ok((recipient, ovk))
 }
@@ -1897,9 +1816,7 @@ fn ironwood_destination<P: Parameters + Copy>(
 /// The account's external outgoing viewing key, which a payment to an
 /// Ironwood address is encrypted to when its request names no key, so that
 /// the wallet can read what it paid from the chain, as it can a Sapling
-/// payment's. ZIP 229 adds no key type, so it is the Orchard key's. A
-/// request without the seed, which spends only transparent coins that it
-/// signs with their own keys, has no account key: its payment carries none.
+/// payment's. ZIP 229 adds no key type, so it is the Orchard key's.
 fn external_ironwood_ovk<P: Parameters + Copy>(
     params: P,
     req: &ParsedRequest,
@@ -2080,13 +1997,6 @@ pub(crate) fn test_regtest_orchard_fvk(seed: &[u8]) -> orchard::keys::FullViewin
     let usk =
         UnifiedSpendingKey::from_seed(&params, seed, zip32::AccountId::ZERO).expect("derive usk");
     orchard::keys::FullViewingKey::from(usk.orchard().expect("from_seed derives the Orchard key"))
-}
-
-#[cfg(test)]
-pub(crate) fn test_regtest_transparent_address() -> String {
-    let sk = SecretKey::from_secret_bytes([0x11u8; 32]).expect("test key");
-    let pk = PublicKey::from_secret_key(&sk);
-    Address::Transparent(TransparentAddress::from_pubkey(&pk)).encode(&regtest_params(None))
 }
 
 #[cfg(test)]

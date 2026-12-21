@@ -111,7 +111,8 @@ void main() {
         coins: coins,
         toAddress: kIronwoodProofUnifiedAddress,
         targetHeight: tip + 1,
-        signingKeyForCoin: (coin) => kIronwoodProofMinerSecretKeyHex,
+        receivers: const [kMinerReceiver],
+        seedHex: kMinerSeedHex,
         ironwoodAnchor: IronwoodAnchorSource.tree(
           treeState.ironwood?.finalState ?? '',
         ),
@@ -172,7 +173,8 @@ void main() {
             toAddress: kIronwoodProofUnifiedAddress,
             amountZatoshis: 100000,
             targetHeight: tip + 1,
-            signingKeyForCoin: (coin) => kIronwoodProofMinerSecretKeyHex,
+            receivers: const [kMinerReceiver],
+            seedHex: kMinerSeedHex,
             ironwoodAnchor: IronwoodAnchorSource.tree(
               treeState.ironwood?.finalState ?? '',
             ),
@@ -210,13 +212,9 @@ void main() {
           anchor: IronwoodAnchorSource.tree(
             treeState.ironwood?.finalState ?? '',
           ),
+          seedHex: kMinerSeedHex,
           inputs: [
-            TransparentBuildInput(
-              txid: coin.utxo.txid,
-              vout: coin.utxo.outputIndex,
-              valueZatoshis: coin.satoshis,
-              secretKeyHex: kIronwoodProofMinerSecretKeyHex,
-            ),
+            TransparentBuildInput(utxo: coin.utxo, receiver: kMinerReceiver),
           ],
           outputs: [
             TransparentBuildOutput(

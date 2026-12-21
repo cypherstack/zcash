@@ -128,22 +128,6 @@ class ZcashFfiBindings {
             Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, int)
           >();
 
-  late final _seedToTransparentSpendingKey =
-      _symbol<
-            NativeFunction<
-              Pointer<Utf8> Function(
-                Pointer<Utf8>,
-                Pointer<Utf8>,
-                Uint32,
-                Uint32,
-                Uint32,
-              )
-            >
-          >('zcash_ffi_seed_to_transparent_spending_key')
-          .asFunction<
-            Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, int, int, int)
-          >();
-
   late final _ufvkToAddress =
       _symbol<
             NativeFunction<
@@ -406,31 +390,6 @@ class ZcashFfiBindings {
     final netPtr = network.toNativeUtf8();
     try {
       return _takeString(_seedToTransparentXpub(seedPtr, netPtr, account));
-    } finally {
-      calloc.free(seedPtr);
-      calloc.free(netPtr);
-    }
-  }
-
-  String seedToTransparentSpendingKey(
-    String seedHex,
-    String network,
-    int account,
-    int childIndex,
-    int scope,
-  ) {
-    final seedPtr = seedHex.toNativeUtf8();
-    final netPtr = network.toNativeUtf8();
-    try {
-      return _takeString(
-        _seedToTransparentSpendingKey(
-          seedPtr,
-          netPtr,
-          account,
-          childIndex,
-          scope,
-        ),
-      );
     } finally {
       calloc.free(seedPtr);
       calloc.free(netPtr);

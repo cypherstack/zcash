@@ -1,29 +1,27 @@
 import 'dart:convert';
 
+import 'package:zcash/zcash.dart';
+
 const int transparentBuildRequestVersion = 1;
 
 class TransparentBuildInput {
-  final String txid;
+  const TransparentBuildInput({required this.utxo, required this.receiver});
 
-  final int vout;
+  final AddressUtxo utxo;
+  final ZcashTransparentReceiver receiver;
 
-  final int valueZatoshis;
-
-  final String secretKeyHex;
-
-  const TransparentBuildInput({
-    required this.txid,
-    required this.vout,
-    required this.valueZatoshis,
-    required this.secretKeyHex,
-  });
-
-  Map<String, Object?> toRequestJson() => {
-    'txid': txid,
-    'vout': vout,
-    'value_zatoshis': valueZatoshis,
-    'secret_key': secretKeyHex,
-  };
+  Map<String, Object?> toRequestJson() {
+    if (utxo.address != receiver.address) {
+      throw ArgumentError('transparent input belongs to a different receiver');
+    }
+    return {
+      'txid': utxo.txid,
+      'vout': utxo.outputIndex,
+      'value_zatoshis': utxo.satoshis,
+      'script': utxo.script,
+      ...receiver.toJson(),
+    };
+  }
 }
 
 class TransparentBuildOutput {
@@ -51,6 +49,8 @@ class TransparentBuildOutput {
 String encodeTransparentBuildRequest({
   required String network,
   required int targetHeight,
+  required String seedHex,
+  int account = 0,
   required int feeZatoshis,
   required Iterable<TransparentBuildInput> inputs,
   required Iterable<TransparentBuildOutput> outputs,
@@ -59,6 +59,8 @@ String encodeTransparentBuildRequest({
     'transparent_build_version': transparentBuildRequestVersion,
     'network': network,
     'target_height': targetHeight,
+    'seed': seedHex,
+    'account': account,
     'fee_zatoshis': feeZatoshis,
     'inputs': [for (final input in inputs) input.toRequestJson()],
     'outputs': [for (final output in outputs) output.toRequestJson()],

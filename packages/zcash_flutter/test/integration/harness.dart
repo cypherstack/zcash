@@ -15,16 +15,24 @@ const _kReadinessTimeout = 60;
 /// m/44'/1'/0'/0/0 of the test seed.
 const kRegtestMinerAddress = 'tmNuoMzZxTiBkEbHVNwUsr3a1iELSeNZkRA';
 
-const kIronwoodProofMinerAddress = 'tmYjAZFpvdDXTaJrq2WikAntitBNJJo9VSo';
+/// External child 10000 keeps the miner outside the wallets' normal gap.
+const kMinerSeedHex =
+    '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
+    '202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f';
+
+const kIronwoodProofMinerAddress = 'tmMPghEcqAviimPwXKJy7tmHqd6hVbw2Z6U';
+const kMinerScript = '76a9148019c50aa498a81609f5940f02e13a4b674fbc6288ac';
+const kMinerReceiver = ZcashTransparentReceiver(
+  address: kIronwoodProofMinerAddress,
+  scope: ZcashTransparentReceiverScope.external,
+  childIndex: 10000,
+);
 
 /// ZIP 229 adds no Ironwood address encoding, so it serves both pools.
 const kIronwoodProofUnifiedAddress =
     'uregtest1t5ljufrslrjkts4ku72pj7cer8qtck0yzv58jna7pg7ygjm2taexqnvcl8eg28ac6'
     'verjfdnsx3p028x2pykav0q2vvp0hu3nk3z72vh2adxjgvp34y47zc2efx98pqvqsp9k30j7cq'
     '9vwx09g9ukzfqxzzcm6sm5qt7l0md4t66uj4fxntqk7mlgy4az57rkk6xwu0ag53g5j2h9rz';
-
-const kIronwoodProofMinerSecretKeyHex =
-    '1111111111111111111111111111111111111111111111111111111111111111';
 
 typedef ZebraProcessStarter =
     Future<Process> Function(

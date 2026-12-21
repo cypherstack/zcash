@@ -1,9 +1,9 @@
 use super::parse_network_type_label;
 use super::prover_shims::{BuildRng, NoProver};
+use super::transparent_inputs::{add_inputs, parse_inputs, seed_account, ParsedInput};
 use orchard::tree::MerkleHashOrchard;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
-use secp256k1::{PublicKey, SecretKey};
 use serde_json::{json, Value};
 use zcash_keys::address::Address;
 use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
@@ -16,7 +16,6 @@ use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::{Zatoshis, MAX_MONEY};
 use zcash_transparent::address::TransparentAddress;
 use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
-use zcash_transparent::bundle::{OutPoint, TxOut};
 
 const ORCHARD_BUILD_VERSION: u64 = 1;
 
@@ -41,13 +40,6 @@ impl AnchorSource {
             AnchorSource::Tree => "tree",
         }
     }
-}
-
-struct ParsedInput {
-    outpoint_hash: [u8; 32],
-    vout: u32,
-    value: u64,
-    secret_key: SecretKey,
 }
 
 struct ParsedOutput {
@@ -255,47 +247,10 @@ fn parse_request(request: &Value) -> Result<ParsedRequest, BuildError> {
     let current_unix_time = super::recipient_expiry::read_current_unix_time(request)
         .map_err(|r| err(r.category, &r.message))?;
 
-    let raw_inputs = request
-        .get("inputs")
-        .and_then(Value::as_array)
-        .ok_or_else(|| err("invalid_request", "inputs must be an array"))?;
-    if raw_inputs.is_empty() {
+    let (seed, account) = seed_account(request)?;
+    let inputs = parse_inputs(request, network, seed.as_deref(), account)?;
+    if inputs.is_empty() {
         return Err(err("invalid_request", "inputs must not be empty"));
-    }
-    let mut inputs = Vec::with_capacity(raw_inputs.len());
-    for input in raw_inputs {
-        if !input.is_object() {
-            return Err(err("invalid_request", "each input must be a JSON object"));
-        }
-        let txid = read_hex_32(input, "txid", "invalid_txid")?;
-        let vout = input
-            .get("vout")
-            .and_then(Value::as_u64)
-            .filter(|v| *v <= u64::from(u32::MAX))
-            .ok_or_else(|| err("invalid_request", "vout must be a u32"))? as u32;
-        let value = read_zatoshis(input, "value_zatoshis")?;
-        if value == 0 {
-            return Err(err(
-                "invalid_request",
-                "input value_zatoshis must be positive",
-            ));
-        }
-        let sk_bytes = read_hex_32(input, "secret_key", "invalid_secret_key")?;
-        let secret_key = SecretKey::from_secret_bytes(sk_bytes).map_err(|_| {
-            err(
-                "invalid_secret_key",
-                "secret_key is not a valid secp256k1 key",
-            )
-        })?;
-        // OutPoint hash is the txid in internal (reversed display) byte order.
-        let mut outpoint_hash = txid;
-        outpoint_hash.reverse();
-        inputs.push(ParsedInput {
-            outpoint_hash,
-            vout,
-            value,
-            secret_key,
-        });
     }
 
     let mut outputs = Vec::new();
@@ -460,22 +415,8 @@ fn populate<P: Parameters + Copy>(
     if let Some(expiry) = req.expiry_height {
         builder = builder.with_expiry_height(BlockHeight::from_u32(expiry));
     }
-    let mut signing_set = TransparentSigningSet::new();
 
-    for input in &req.inputs {
-        let pubkey: PublicKey = signing_set.add_key(input.secret_key);
-        let coin = TxOut::new(
-            zatoshis(input.value, "value_zatoshis")?,
-            TransparentAddress::from_pubkey(&pubkey).script().into(),
-        );
-        builder
-            .add_transparent_p2pkh_input(
-                pubkey,
-                OutPoint::new(input.outpoint_hash, input.vout),
-                coin,
-            )
-            .map_err(|_| err("invalid_input", "could not add transparent input"))?;
-    }
+    let signing_set = add_inputs(&mut builder, &req.inputs)?;
 
     for output in &req.outputs {
         let to = transparent_output_address(&params, &output.address)?;
@@ -509,7 +450,7 @@ where
     let total_input: u64 = req
         .inputs
         .iter()
-        .try_fold(0u64, |acc, i| acc.checked_add(i.value))
+        .try_fold(0u64, |acc, i| acc.checked_add(i.value()))
         .ok_or_else(|| err("invalid_request", "total input value overflows"))?;
     let output_total: u64 = req
         .outputs
@@ -714,13 +655,6 @@ pub(crate) fn test_regtest_unified_address(seed: &[u8]) -> String {
         )
         .expect("derive unified address");
     ua.encode(&params)
-}
-
-#[cfg(test)]
-pub(crate) fn test_regtest_transparent_address() -> String {
-    let sk = SecretKey::from_secret_bytes([0x11u8; 32]).expect("test key");
-    let pk = PublicKey::from_secret_key(&sk);
-    Address::Transparent(TransparentAddress::from_pubkey(&pk)).encode(&regtest_params(None))
 }
 
 /// Test-only: an arbitrary Orchard tree and its root, serialized like lightwalletd's

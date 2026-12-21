@@ -159,17 +159,6 @@ external Pointer<Utf8> _zcashFfiSeedToTransparentXpub(
   int p2,
 );
 
-@Native<
-  Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Uint32, Uint32, Uint32)
->(symbol: 'zcash_ffi_seed_to_transparent_spending_key')
-external Pointer<Utf8> _zcashFfiSeedToTransparentSpendingKey(
-  Pointer<Utf8> p0,
-  Pointer<Utf8> p1,
-  int p2,
-  int p3,
-  int p4,
-);
-
 @Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Uint32)>(
   symbol: 'zcash_ffi_seed_to_viewing_keys',
 )
@@ -364,19 +353,6 @@ final Map<String, Pointer<Void> Function()> _addresses = {
               Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Uint32)
             >
           >(_zcashFfiSeedToTransparentXpub)
-          .cast(),
-  'zcash_ffi_seed_to_transparent_spending_key': () =>
-      Native.addressOf<
-            NativeFunction<
-              Pointer<Utf8> Function(
-                Pointer<Utf8>,
-                Pointer<Utf8>,
-                Uint32,
-                Uint32,
-                Uint32,
-              )
-            >
-          >(_zcashFfiSeedToTransparentSpendingKey)
           .cast(),
   'zcash_ffi_seed_to_viewing_keys': () =>
       Native.addressOf<

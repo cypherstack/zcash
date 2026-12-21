@@ -58,7 +58,8 @@ void main() {
           coins: await _oneMatureCoin(zebra, tipBeforeShield),
           toAddress: kIronwoodProofUnifiedAddress,
           targetHeight: tipBeforeShield + 1,
-          signingKeyForCoin: (_) => kIronwoodProofMinerSecretKeyHex,
+          receivers: const [kMinerReceiver],
+          seedHex: kMinerSeedHex,
           ironwoodAnchor: IronwoodAnchorSource.tree(
             (await zebra.client.getTreeState(
                   '$tipBeforeShield',

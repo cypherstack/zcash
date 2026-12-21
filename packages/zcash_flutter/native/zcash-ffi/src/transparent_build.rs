@@ -1,6 +1,6 @@
 use super::parse_network_type_label;
 use super::prover_shims::{NoProver, ZeroRng};
-use secp256k1::{PublicKey, SecretKey};
+use super::transparent_inputs::{add_inputs, parse_inputs, seed_account, ParsedInput};
 use serde_json::{json, Value};
 use zcash_keys::address::Address;
 use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
@@ -9,8 +9,7 @@ use zcash_protocol::consensus::{BlockHeight, Network, NetworkType, NetworkUpgrad
 use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::{Zatoshis, MAX_MONEY};
 use zcash_transparent::address::TransparentAddress;
-use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
-use zcash_transparent::bundle::{OutPoint, TxOut};
+use zcash_transparent::builder::NoPqKeys;
 
 const TRANSPARENT_BUILD_VERSION: u64 = 1;
 
@@ -34,21 +33,6 @@ fn read_zatoshis(value: &Value, field: &str) -> Result<u64, BuildError> {
         ));
     }
     Ok(raw)
-}
-
-fn read_hex_32(value: &Value, field: &str, category: &str) -> Result<[u8; 32], BuildError> {
-    let s = value
-        .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| err("invalid_request", &format!("{field} must be a hex string")))?;
-    let bytes =
-        hex::decode(s.trim()).map_err(|_| err(category, &format!("{field} is not valid hex")))?;
-    if bytes.len() != 32 {
-        return Err(err(category, &format!("{field} must be 32 bytes")));
-    }
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&bytes);
-    Ok(out)
 }
 
 pub fn build_transparent_transaction_json(request: &Value) -> Result<Value, BuildError> {
@@ -94,10 +78,8 @@ pub fn build_transparent_transaction_json(request: &Value) -> Result<Value, Buil
 
     let fee = read_zatoshis(request, "fee_zatoshis")?;
 
-    let inputs = request
-        .get("inputs")
-        .and_then(Value::as_array)
-        .ok_or_else(|| err("invalid_request", "inputs must be an array"))?;
+    let (seed, account) = seed_account(request)?;
+    let inputs = parse_inputs(request, network, seed.as_deref(), account)?;
     let outputs = request
         .get("outputs")
         .and_then(Value::as_array)
@@ -115,7 +97,7 @@ pub fn build_transparent_transaction_json(request: &Value) -> Result<Value, Buil
             network,
             target_height,
             fee,
-            inputs,
+            &inputs,
             outputs,
         ),
         NetworkType::Test => build_generic(
@@ -123,7 +105,7 @@ pub fn build_transparent_transaction_json(request: &Value) -> Result<Value, Buil
             network,
             target_height,
             fee,
-            inputs,
+            &inputs,
             outputs,
         ),
         NetworkType::Regtest => build_generic(
@@ -131,7 +113,7 @@ pub fn build_transparent_transaction_json(request: &Value) -> Result<Value, Buil
             network,
             target_height,
             fee,
-            inputs,
+            &inputs,
             outputs,
         ),
     }
@@ -161,7 +143,7 @@ pub(crate) fn build_generic<P: Parameters + Copy>(
     network: NetworkType,
     target_height: u32,
     fee: u64,
-    inputs: &[Value],
+    inputs: &[ParsedInput],
     outputs: &[Value],
 ) -> Result<Value, BuildError> {
     let build_config = BuildConfig::Standard {
@@ -172,49 +154,11 @@ pub(crate) fn build_generic<P: Parameters + Copy>(
         ironwood_padding: BundlePadding::DEFAULT,
     };
     let mut builder = Builder::new(params, BlockHeight::from_u32(target_height), build_config);
-    let mut signing_set = TransparentSigningSet::new();
-
-    let mut total_input: u64 = 0;
-    for input in inputs {
-        if !input.is_object() {
-            return Err(err("invalid_request", "each input must be a JSON object"));
-        }
-        let txid = read_hex_32(input, "txid", "invalid_txid")?;
-        let vout = input
-            .get("vout")
-            .and_then(Value::as_u64)
-            .filter(|v| *v <= u64::from(u32::MAX))
-            .ok_or_else(|| err("invalid_request", "vout must be a u32"))? as u32;
-        let value = read_zatoshis(input, "value_zatoshis")?;
-        if value == 0 {
-            return Err(err(
-                "invalid_request",
-                "input value_zatoshis must be positive",
-            ));
-        }
-        let sk_bytes = read_hex_32(input, "secret_key", "invalid_secret_key")?;
-        let secret_key = SecretKey::from_secret_bytes(sk_bytes).map_err(|_| {
-            err(
-                "invalid_secret_key",
-                "secret_key is not a valid secp256k1 key",
-            )
-        })?;
-        let pubkey: PublicKey = signing_set.add_key(secret_key);
-
-        let coin = TxOut::new(
-            zatoshis(value, "value_zatoshis")?,
-            TransparentAddress::from_pubkey(&pubkey).script().into(),
-        );
-        // OutPoint hash is the txid in internal (reversed display) byte order.
-        let mut outpoint_hash = txid;
-        outpoint_hash.reverse();
-        builder
-            .add_transparent_p2pkh_input(pubkey, OutPoint::new(outpoint_hash, vout), coin)
-            .map_err(|_| err("invalid_input", "could not add transparent input"))?;
-        total_input = total_input
-            .checked_add(value)
-            .ok_or_else(|| err("invalid_request", "total input value overflows"))?;
-    }
+    let signing_set = add_inputs(&mut builder, inputs)?;
+    let total_input = inputs
+        .iter()
+        .try_fold(0u64, |acc, i| acc.checked_add(i.value()))
+        .ok_or_else(|| err("invalid_request", "total input value overflows"))?;
 
     let mut total_output: u64 = 0;
     for output in outputs {
