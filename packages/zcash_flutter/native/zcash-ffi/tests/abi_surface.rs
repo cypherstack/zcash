@@ -6,7 +6,6 @@ const EXPECTED_SYMBOLS: &[&str] = &[
     "zcash_ffi_build_orchard_transaction",
     "zcash_ffi_build_sapling_transaction",
     "zcash_ffi_build_transparent_transaction",
-    "zcash_ffi_build_zip318_preparation",
     "zcash_ffi_capabilities",
     "zcash_ffi_classify_transparent_address",
     "zcash_ffi_classify_transparent_script",
@@ -126,7 +125,6 @@ fn experimental_exports_are_always_present() {
         "zcash_ffi_build_orchard_transaction",
         "zcash_ffi_build_ironwood_transaction",
         "zcash_ffi_plan_zip318_migration",
-        "zcash_ffi_build_zip318_preparation",
     ] {
         assert!(
             symbols.contains(&gated_behavior_export.to_string()),

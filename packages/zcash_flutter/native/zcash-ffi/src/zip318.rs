@@ -1,12 +1,5 @@
-//! ZIP 318 note preparation: the plan of a migration of Orchard funds to
-//! Ironwood, drawn by the reference engine (`zcash_pool_migration`), and the
-//! build of the send-to-self transactions that split the wallet's Orchard
-//! notes into the exact funding notes its transfers spend.
-//!
-//! From NU6.3 an Orchard bundle disables cross-address transfers: each action
-//! pays the address its spend came from. A preparation transaction still
-//! builds, because each output is wallet change, which the Orchard builder
-//! pairs with a spend of its own at the same address.
+//! Plan ZIP 318 with the reference engine. Signing and proving require
+//! the active wallet and its stored migration.
 
 mod fees;
 mod lifecycle;
@@ -16,23 +9,18 @@ mod spacing;
 #[cfg(test)]
 mod storage;
 
-use super::ironwood_build::{
-    decode_orchard_notes, err, map_build_error, parse_orchard_family_spends, regtest_params,
-    zatoshis, BuildError,
-};
-use super::prover_shims::{BuildRng, NoProver};
+#[cfg(test)]
+use super::ironwood_build::{decode_orchard_notes, parse_orchard_family_spends};
+use super::ironwood_build::{err, regtest_params, zatoshis, BuildError};
+use super::prover_shims::BuildRng;
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use zcash_pool_migration::engine::{plan_migration, MigrationBackend, MigrationError};
-use zcash_pool_migration::preparation::{PrepInput, PrepOutput, PREP_TX_ACTIONS};
+use zcash_pool_migration::preparation::{PrepInput, PrepOutput};
 use zcash_pool_migration::scheduling::{draw_anchor_boundary, AnchorGrid, SchedulingParams};
-use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
-use zcash_primitives::transaction::fees::zip317::FeeRule as Zip317FeeRule;
 use zcash_protocol::consensus::{BlockHeight, Network, NetworkType, NetworkUpgrade, Parameters};
-use zcash_protocol::memo::MemoBytes;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::zip318::{expiry_height, BlockSpacing};
-use zcash_transparent::builder::{NoPqKeys, TransparentSigningSet};
 use zip32::AccountId;
 
 fn read_network(request: &Value) -> Result<NetworkType, BuildError> {
@@ -264,225 +252,6 @@ fn plan_for<P: Parameters>(
         result["ticket"] = lifecycle::retain(&params, request, plan)?;
     }
     Ok(result)
-}
-
-/// Builds and proves one preparation transaction: it spends `orchard_spends`
-/// (each with its witness at the one near-tip anchor they share) and pays
-/// each value of `output_zatoshis` to the account's internal Orchard address,
-/// in an Orchard bundle padded to the 16 actions of ZIP 318, with no other
-/// pool, at `expiry_height`. The notes must hold the outputs and the ZIP 317
-/// fee of 16 actions exactly: the plan reserved that fee.
-pub fn build_zip318_preparation_json(request: &Value) -> Result<Value, BuildError> {
-    if !request.is_object() {
-        return Err(err("invalid_request", "request must be a JSON object"));
-    }
-    let network = read_network(request)?;
-    let regtest_nu63 = super::staged_regtest::read_activation_height(request, network)?;
-    let target_height = read_height(request, "target_height")?;
-    let expiry = read_height(request, "expiry_height")?;
-    if expiry <= target_height {
-        return Err(err(
-            "invalid_height",
-            "expiry_height must be above target_height",
-        ));
-    }
-    let seed = hex::decode(
-        request
-            .get("seed")
-            .and_then(Value::as_str)
-            .ok_or_else(|| err("invalid_request", "seed must be a hex string"))?
-            .trim(),
-    )
-    .map_err(|_| err("invalid_seed", "seed is not valid hex"))?;
-    if seed.len() < 32 {
-        return Err(err("invalid_seed", "seed must be at least 32 bytes"));
-    }
-    let account = AccountId::try_from(
-        request
-            .get("account")
-            .map(|v| {
-                v.as_u64()
-                    .filter(|a| *a <= u64::from(u32::MAX))
-                    .ok_or_else(|| err("invalid_request", "account must be a u32"))
-            })
-            .transpose()?
-            .unwrap_or(0) as u32,
-    )
-    .map_err(|_| err("invalid_request", "account index is out of range"))?;
-    let spends = parse_orchard_family_spends(request, "orchard_spends", "orchard")?;
-    let outputs: Vec<u64> = request
-        .get("output_zatoshis")
-        .and_then(Value::as_array)
-        .ok_or_else(|| err("invalid_request", "output_zatoshis must be an array"))?
-        .iter()
-        .map(|v| {
-            v.as_u64()
-                .filter(|v| *v > 0)
-                .ok_or_else(|| err("invalid_request", "each output value must be positive"))
-        })
-        .collect::<Result<_, _>>()?;
-    if spends.is_empty() || outputs.is_empty() {
-        return Err(err(
-            "invalid_request",
-            "a preparation transaction spends a note and makes one at least",
-        ));
-    }
-    if spends.len() + outputs.len() > PREP_TX_ACTIONS {
-        return Err(err(
-            "too_many_actions",
-            &format!(
-                "a preparation transaction holds {PREP_TX_ACTIONS} notes at most, \
-                     spent and made together"
-            ),
-        ));
-    }
-    let rng = read_rng(request)?;
-    let req = PrepRequest {
-        network,
-        target_height,
-        expiry,
-        seed,
-        account,
-        spends,
-        outputs,
-    };
-    match network {
-        NetworkType::Main => build_prep_for(Network::MainNetwork, &req, rng),
-        NetworkType::Test => build_prep_for(Network::TestNetwork, &req, rng),
-        NetworkType::Regtest => build_prep_for(regtest_params(regtest_nu63), &req, rng),
-    }
-}
-
-struct PrepRequest {
-    network: NetworkType,
-    target_height: u32,
-    expiry: u32,
-    seed: Vec<u8>,
-    account: AccountId,
-    spends: Vec<super::ironwood_build::ParsedOrchardFamilySpend>,
-    outputs: Vec<u64>,
-}
-
-fn build_prep_for<P: Parameters + Copy>(
-    params: P,
-    req: &PrepRequest,
-    rng: BuildRng,
-) -> Result<Value, BuildError> {
-    let target = BlockHeight::from_u32(req.target_height);
-    if !params.is_nu_active(NetworkUpgrade::Nu6_3, target) {
-        return Err(err(
-            "ironwood_not_active",
-            "NU6.3 is not active at target_height; this builder makes the \
-                 post-NU6.3 shape only",
-        ));
-    }
-    let orchard = decode_orchard_notes(params, &req.seed, req.account, &req.spends)?;
-    let spent = req
-        .spends
-        .iter()
-        .try_fold(0u64, |sum, spend| sum.checked_add(spend.value))
-        .ok_or_else(|| err("invalid_request", "total input value overflows"))?;
-    let made = req
-        .outputs
-        .iter()
-        .try_fold(0u64, |sum, v| sum.checked_add(*v))
-        .ok_or_else(|| err("invalid_request", "total output value overflows"))?;
-
-    let mut builder = Builder::new(
-        params,
-        target,
-        BuildConfig::Standard {
-            sapling_anchor: None,
-            orchard_anchor: Some(orchard.anchor),
-            ironwood_anchor: None,
-            orchard_padding: BundlePadding {
-                bundle_required: false,
-                pad_to_minimum: Some(PREP_TX_ACTIONS as u8),
-            },
-            ironwood_padding: BundlePadding::DEFAULT,
-        },
-    )
-    .with_expiry_height(BlockHeight::from_u32(req.expiry));
-    for (note, path) in orchard.notes {
-        builder
-            .add_orchard_spend::<Infallible>(orchard.fvk.clone(), note, path)
-            .map_err(|_| err("invalid_request", "could not add an Orchard spend"))?;
-    }
-    for value in &req.outputs {
-        builder
-            .add_orchard_change_output::<Infallible>(
-                orchard.fvk.clone(),
-                Some(orchard.internal_ovk.clone()),
-                orchard.change_address,
-                zatoshis(*value, "output_zatoshis")?,
-                MemoBytes::empty(),
-            )
-            .map_err(|_| err("invalid_output", "could not add an Orchard output"))?;
-    }
-    let fee_rule = Zip317FeeRule::standard();
-    let fee = u64::from(
-        builder
-            .get_fee(&fee_rule)
-            .map_err(|_| err("fee_failed", "could not compute the transaction fee"))?,
-    );
-    if spent != made.checked_add(fee).unwrap_or(u64::MAX) {
-        return Err(err(
-            "unbalanced_preparation",
-            &format!(
-                "the notes hold {spent} zatoshis, and the outputs and the fee of \
-                     {fee} take {}: a preparation transaction has no other change",
-                made.saturating_add(fee)
-            ),
-        ));
-    }
-    let result = builder
-        .build(
-            &TransparentSigningSet::new(),
-            &NoPqKeys,
-            &[],
-            &[orchard.ask],
-            rng,
-            &NoProver,
-            &NoProver,
-            &fee_rule,
-        )
-        .map_err(map_build_error)?;
-    let tx = result.transaction();
-    let actions = tx.orchard_bundle().map_or(0, |b| b.actions().len());
-    if actions != PREP_TX_ACTIONS
-        || tx.ironwood_bundle().is_some()
-        || tx.sapling_bundle().is_some()
-        || tx
-            .transparent_bundle()
-            .is_some_and(|b| !b.vin().is_empty() || !b.vout().is_empty())
-        || u32::from(tx.expiry_height()) != req.expiry
-    {
-        return Err(err(
-            "non_canonical_preparation",
-            "the built transaction is not the shape of a ZIP 318 preparation",
-        ));
-    }
-    let mut raw = Vec::new();
-    tx.write(&mut raw).map_err(|_| {
-        err(
-            "serialize_failed",
-            "could not serialize the built transaction",
-        )
-    })?;
-    Ok(json!({
-        "network": super::network_type_label(req.network),
-        "transaction": hex::encode(&raw),
-        "txid": tx.txid().to_string(),
-        "version": super::tx_version_label(tx.version()),
-        "consensus_branch_id": super::branch_id_label(tx.consensus_branch_id()),
-        "expiry_height": u32::from(tx.expiry_height()),
-        "fee_zatoshis": fee,
-        "orchard_actions": actions,
-        "orchard_spends": req.spends.len(),
-        "orchard_outputs": req.outputs.len(),
-        "orchard_input_zatoshis": spent,
-        "orchard_output_zatoshis": made,
-    }))
 }
 
 #[cfg(test)]
@@ -831,76 +600,5 @@ mod tests {
         }));
         // Regtest without a height gets NU6.3 at block 1, as the builders do.
         assert!(error.is_ok(), "{error:?}");
-    }
-
-    fn prep_request(spends: Vec<Value>, outputs: &[u64]) -> Value {
-        json!({
-            "network": "regtest",
-            "regtest_nu63_activation_height": 100,
-            "target_height": 1001,
-            "expiry_height": 69_120,
-            "seed": SEED_HEX,
-            "account": 0,
-            "orchard_spends": spends,
-            "output_zatoshis": outputs,
-            "rng_seed": "09".repeat(32),
-        })
-    }
-
-    #[test]
-    fn a_preparation_spends_its_notes_into_sixteen_orchard_actions() {
-        let spends = notes_in_one_tree(&[100_000_000, 20_000_000]);
-        // Two transfers of 0.5 and the rest, less the fee of 16 actions.
-        let outputs = [
-            50_015_000u64,
-            50_015_000,
-            120_000_000 - 100_030_000 - 80_000,
-        ];
-        let built = build_zip318_preparation_json(&prep_request(spends, &outputs)).unwrap();
-        assert_eq!(built["fee_zatoshis"], 80_000);
-        assert_eq!(built["orchard_actions"], 16);
-        assert_eq!(built["expiry_height"], 69_120);
-        let raw = hex::decode(built["transaction"].as_str().unwrap()).unwrap();
-        let tx = Transaction::read(
-            &raw[..],
-            zcash_protocol::consensus::BranchId::for_height(
-                &regtest_params(Some(100)),
-                BlockHeight::from_u32(1001),
-            ),
-        )
-        .unwrap();
-        let bundle = tx.orchard_bundle().unwrap();
-        assert_eq!(bundle.actions().len(), 16);
-        // From NU6.3 an Orchard action pays the address it spends from.
-        assert!(!bundle.flags().cross_address_enabled());
-        assert_eq!(i64::from(*bundle.value_balance()), 80_000);
-        assert!(tx.ironwood_bundle().is_none());
-        assert!(tx.sapling_bundle().is_none());
-        assert_eq!(tx.txid().to_string(), built["txid"].as_str().unwrap());
-    }
-
-    #[test]
-    fn a_preparation_that_leaves_change_is_refused() {
-        let spends = notes_in_one_tree(&[100_000_000]);
-        let error =
-            build_zip318_preparation_json(&prep_request(spends, &[50_015_000])).unwrap_err();
-        assert_eq!(error.0, "unbalanced_preparation");
-    }
-
-    #[test]
-    fn a_preparation_of_more_than_sixteen_notes_is_refused() {
-        let spends = notes_in_one_tree(&[100_000_000]);
-        let error =
-            build_zip318_preparation_json(&prep_request(spends, &[1_000_000; 16])).unwrap_err();
-        assert_eq!(error.0, "too_many_actions");
-    }
-
-    #[test]
-    fn a_preparation_before_nu63_is_refused() {
-        let spends = notes_in_one_tree(&[100_000_000]);
-        let mut request = prep_request(spends, &[99_920_000]);
-        request["regtest_nu63_activation_height"] = json!(5000);
-        let error = build_zip318_preparation_json(&request).unwrap_err();
-        assert_eq!(error.0, "ironwood_not_active");
     }
 }

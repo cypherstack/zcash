@@ -99,26 +99,4 @@ void main() {
       );
     });
   });
-
-  test('a preparation that holds no notes is refused', () {
-    expect(
-      () => buildNativeZip318Preparation(
-        network: 'regtest',
-        targetHeight: 1001,
-        expiryHeight: 69120,
-        notes: const [],
-        anchorHex: '00' * 32,
-        outputZatoshis: const [100000],
-        seedHex: '00' * 32,
-        regtestNu63ActivationHeight: 100,
-      ),
-      throwsA(
-        isA<StateError>().having(
-          (e) => e.message,
-          'message',
-          isNot(contains('00' * 32)),
-        ),
-      ),
-    );
-  });
 }
