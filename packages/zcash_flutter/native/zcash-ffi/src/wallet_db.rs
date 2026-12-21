@@ -7,7 +7,7 @@ use prost::Message;
 use rand_core::TryRng;
 use rusqlite::{ffi, Connection, OpenFlags};
 use schemerz_rusqlite::RusqliteMigration;
-pub(crate) use selection::verify_selection;
+pub(crate) use selection::{verify_notes, verify_selection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -218,6 +218,16 @@ fn open(path: &Path, key: &[u8; 32], create: bool) -> ResultOf<Connection> {
 pub(crate) struct WalletNetwork {
     kind: NetworkType,
     activation: Option<u32>,
+}
+
+#[cfg(test)]
+impl WalletNetwork {
+    pub(crate) fn regtest(activation: u32) -> Self {
+        Self {
+            kind: NetworkType::Regtest,
+            activation: Some(activation),
+        }
+    }
 }
 
 impl Parameters for WalletNetwork {

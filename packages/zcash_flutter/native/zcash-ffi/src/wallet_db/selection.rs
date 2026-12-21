@@ -91,7 +91,7 @@ pub(crate) fn verify_selection(
     )
 }
 
-fn verify_notes(
+pub(crate) fn verify_notes(
     db: &WalletDb<&Connection, WalletNetwork, SystemClock, BuildRng>,
     account: AccountUuid,
     target: TargetHeight,
@@ -142,10 +142,7 @@ mod tests {
     };
     use zcash_client_sqlite::testing::{db::TestDbFactory, BlockCache};
     use zcash_primitives::block::BlockHash;
-    use zcash_protocol::{
-        consensus::{NetworkType, NetworkUpgrade},
-        value::Zatoshis,
-    };
+    use zcash_protocol::{consensus::NetworkUpgrade, value::Zatoshis};
 
     #[test]
     fn explicitly_selected_small_notes_can_share_the_fee_of_a_larger_input() {
@@ -195,10 +192,7 @@ mod tests {
         sim.scan_cached_blocks(funding, 1);
         sim.generate_and_scan_empty_blocks(3);
         let check = |conn: &Connection| {
-            let params = WalletNetwork {
-                kind: NetworkType::Regtest,
-                activation: Some(100_000),
-            };
+            let params = WalletNetwork::regtest(100_000);
             let db = WalletDb::from_connection(conn, params, SystemClock, BuildRng::os());
             let target = TargetHeight::from(db.chain_height().unwrap().unwrap() + 1);
             let required = &spends[..if small { 2 } else { 1 }];

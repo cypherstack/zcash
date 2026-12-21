@@ -316,12 +316,20 @@ impl Wallet<'_> {
             return Err(invalid());
         }
         let fvk = ufvk.orchard().ok_or_else(invalid)?;
-        let values = source
-            .spendable_source_note_values()
-            .map_err(|_| invalid())?;
-        if values.len() != preview.notes.len() {
-            return Err(invalid());
-        }
+        // WalletMigration orders inputs by commitment position and includes
+        // new receipts above our anchor. Verify only the reviewed positions.
+        // An insertion or replacement at any of those positions still fails.
+        wallet_db::verify_notes(
+            &db,
+            self.account,
+            (tip + 1).into(),
+            preview
+                .notes
+                .iter()
+                .map(|nf| (zcash_protocol::ShieldedPool::Orchard, *nf)),
+            preview.notes.iter().copied().collect(),
+        )
+        .map_err(|_| invalid())?;
         for (index, nf) in preview.notes.iter().enumerate() {
             let note = source.resolve_wallet_note(index).map_err(|_| invalid())?;
             if note.nullifier(fvk).to_bytes() != *nf {
@@ -911,6 +919,67 @@ mod tests {
             "note_values":[1_015_000],"nullifiers":["01".repeat(32)]});
         assert!(
             matches!(plan_zip318_migration_json(&req), Err((category, _)) if category == "review_required")
+        );
+    }
+
+    #[test]
+    fn signing_uses_only_reviewed_mature_notes_even_when_more_arrive() {
+        use zcash_client_backend::data_api::testing::{
+            orchard::OrchardPoolTester, pool::ShieldedPoolTester, AddressType, TestBuilder,
+        };
+        use zcash_client_sqlite::testing::{db::TestDbFactory, BlockCache};
+        use zcash_primitives::block::BlockHash;
+        let params = WalletNetwork::regtest(100_000);
+        let mut sim = TestBuilder::new()
+            .with_network(
+                TestBuilder::<(), ()>::DEFAULT_NETWORK
+                    .activating_through(NetworkUpgrade::Nu6_3, 100_000u32.into())
+                    .unwrap(),
+            )
+            .with_data_store_factory(TestDbFactory::file_backed())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let key = OrchardPoolTester::test_account_fvk(&sim);
+        let amount = Zatoshis::const_from_u64(100_015_000);
+        let (first, _, mature) =
+            sim.generate_next_block(&key, AddressType::DefaultExternal, amount);
+        sim.scan_cached_blocks(first, 1);
+        sim.generate_and_scan_empty_blocks(3);
+        let (tip, _, recent) = sim.generate_next_block(&key, AddressType::DefaultExternal, amount);
+        sim.scan_cached_blocks(tip, 1);
+        let mut conn = Connection::open(sim.wallet().conn().path().unwrap()).unwrap();
+        rusqlite::vtab::array::load_module(&conn).unwrap();
+        let mut wallet = Wallet {
+            conn: &mut conn,
+            params,
+            account: sim.test_account().unwrap().id(),
+        };
+        let mut sign = |notes: Vec<Nf>| {
+            let preview = plan_zip318_migration_json(&json!({
+                "engine":"preview", "network":"regtest", "tip_height":u32::from(tip),
+                "regtest_nu63_activation_height":100_000, "note_values":vec![100_015_000; notes.len()],
+                "nullifiers":notes.iter().map(hex::encode).collect::<Vec<_>>()
+            })).unwrap();
+            wallet.sign(
+                &json!({"seed":"00".repeat(32),"ticket":preview["ticket"]}),
+                tip,
+                None,
+            )
+        };
+        let a = mature.to_bytes();
+        let b = recent.to_bytes();
+        assert!(
+            sign(vec![b]).is_err(),
+            "equal amounts cannot substitute another note"
+        );
+        assert!(
+            sign(vec![a]).is_ok(),
+            "an unrelated receipt cannot block signing"
+        );
+        assert!(
+            sign(vec![a, b]).is_err(),
+            "recent funding must wait for its anchor"
         );
     }
 
