@@ -528,7 +528,7 @@ impl ExtensionTransaction<'_> {
     }
 }
 
-impl<P, CL, R> WalletDb<SqlTransaction<'_>, P, CL, R> {
+impl<P: consensus::Parameters, CL, R> WalletDb<SqlTransaction<'_>, P, CL, R> {
     /// Revoke a fresh spend only after the caller has established that the
     /// original dispatch could not propagate. The caller must hold an exclusive
     /// connection across the initial commit and refusal and check the live
@@ -560,6 +560,10 @@ impl<P, CL, R> WalletDb<SqlTransaction<'_>, P, CL, R> {
         // The received outputs, spends, sent notes and dependent requests are
         // foreign-key children of this transaction. A descendant or competing
         // spend must never disappear when those foreign keys cascade.
+        // An expired, unmined sibling remains in history but no longer
+        // encumbers the input. Match selection's next-block spend rule.
+        let target = wallet::mempool_height(tx)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let conflict = wallet::common::tx_unexpired_condition(&self.params, "other");
         let mut inputs = 0;
         for kind in [
             "sapling_received_note",
@@ -570,16 +574,22 @@ impl<P, CL, R> WalletDb<SqlTransaction<'_>, P, CL, R> {
             let (count, unsafe_count): (usize, usize) = tx.query_row(
                 &format!(
                     "SELECT count(*), COALESCE(SUM(
-                       s.transaction_id <> ?1 OR n.transaction_id = ?1
-                       OR n.lock_owner IS NOT NULL OR a.uuid <> ?2
+                       s.transaction_id <> :payment OR n.transaction_id = :payment
+                       OR n.lock_owner IS NOT NULL OR a.uuid <> :account
                        OR EXISTS (SELECT 1 FROM {kind}_spends sibling
-                           WHERE sibling.{kind}_id=n.id AND sibling.transaction_id <> ?1)
+                           JOIN transactions other ON other.id_tx = sibling.transaction_id
+                           WHERE sibling.{kind}_id=n.id AND other.id_tx <> :payment
+                             AND ({conflict}))
                      ),0)
                      FROM {kind}_spends s JOIN {kind}s n ON n.id=s.{kind}_id
                      JOIN accounts a ON a.id=n.account_id
-                     WHERE s.transaction_id=?1 OR n.transaction_id=?1"
+                     WHERE s.transaction_id=:payment OR n.transaction_id=:payment"
                 ),
-                (id, account.0),
+                rusqlite::named_params! {
+                    ":payment": id,
+                    ":account": account.0,
+                    ":target_height": u32::from(target),
+                },
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             if unsafe_count > 0 {
@@ -806,6 +816,36 @@ impl<C: Borrow<rusqlite::Connection>, P, CL, R> WalletDb<C, P, CL, R> {
 }
 
 impl<C: Borrow<rusqlite::Connection>, P: consensus::Parameters, CL, R> WalletDb<C, P, CL, R> {
+    /// Resolve a wallet nullifier without filtering out locked, spent, or
+    /// low-value notes. The caller can then use `InputSource::get_spendable_note`
+    /// to validate this exact input separately from automatic coin selection.
+    pub fn note_id_for_nullifier(
+        &self,
+        pool: ShieldedPool,
+        nf: [u8; 32],
+    ) -> Result<Option<(AccountUuid, NoteId)>, SqliteClientError> {
+        use rusqlite::OptionalExtension;
+        let TableConstants {
+            table_prefix,
+            output_index_col,
+            ..
+        } = wallet::common::table_constants::<SqliteClientError>(pool)?;
+        let sql = format!(
+            "SELECT a.uuid, t.txid, n.{output_index_col}
+             FROM {table_prefix}_received_notes n
+             JOIN accounts a ON a.id=n.account_id
+             JOIN transactions t ON t.id_tx=n.transaction_id
+             WHERE n.nf=?"
+        );
+        let conn = self.conn.borrow();
+        conn.query_row(&sql, [nf], |row| {
+            let id = NoteId::new(TxId::from_bytes(row.get(1)?), pool, row.get(2)?);
+            Ok((AccountUuid(row.get(0)?), id))
+        })
+        .optional()
+        .map_err(SqliteClientError::from)
+    }
+
     /// Check a previously stored payment for rebroadcast against the scanned chain.
     /// The caller checks expiry, network upgrade and the scanned tip separately.
     ///

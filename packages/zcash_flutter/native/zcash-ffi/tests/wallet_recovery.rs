@@ -420,20 +420,41 @@ fn definite_first_refusal_restores_reservation_then_cancellation_frees_the_coin(
 
 #[test]
 fn ordinary_send_resumes_its_acknowledged_bytes_but_never_releases_on_later_refusal() {
-    exercise_payment(true);
+    exercise_payment(PaymentScenario::FirstRefusal);
 }
 
 #[test]
 fn ordinary_send_loses_its_replay_authority_after_a_funding_reorg() {
-    exercise_payment(false);
+    exercise_payment(PaymentScenario::FundingReorg);
 }
 
-fn exercise_payment(refusal: bool) {
+#[test]
+fn refusal_preserves_an_expired_sibling_and_releases_only_the_new_spend() {
+    exercise_payment(PaymentScenario::ExpiredSibling);
+}
+
+#[test]
+fn refusal_cannot_abandon_a_spend_with_a_live_or_mined_sibling() {
+    exercise_payment(PaymentScenario::LiveSibling);
+    exercise_payment(PaymentScenario::MinedSibling);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaymentScenario {
+    FirstRefusal,
+    FundingReorg,
+    ExpiredSibling,
+    LiveSibling,
+    MinedSibling,
+}
+
+fn exercise_payment(scenario: PaymentScenario) {
     use zcash_client_backend::data_api::{
-        testing::sapling::SaplingPoolTester, SentTransaction, WalletWrite,
+        testing::sapling::SaplingPoolTester, SentTransaction, TransactionStatus, WalletWrite,
     };
     use zcash_keys::address::Address;
     use zcash_transparent::address::TransparentAddress;
+    use PaymentScenario::*;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("payment.db");
     let mut sim = TestBuilder::new()
@@ -452,7 +473,25 @@ fn exercise_payment(refusal: bool) {
     );
     sim.scan_cached_blocks(received, 1);
     sim.generate_and_scan_empty_blocks(15);
-    let tip = sim.wallet().chain_height().unwrap().unwrap();
+    let to = Address::from(TransparentAddress::PublicKeyHash([5; 20])).to_zcash_address(&network());
+    let mut tip = sim.wallet().chain_height().unwrap().unwrap();
+    let sibling = if matches!(scenario, LiveSibling | MinedSibling | ExpiredSibling) {
+        let id = sim
+            .create_standard_transaction(&account, to.clone(), Zatoshis::const_from_u64(80_000))
+            .unwrap()
+            .head;
+        let expiry = sim
+            .wallet()
+            .get_transaction(id)
+            .unwrap()
+            .unwrap()
+            .expiry_height();
+        tip = sim.generate_and_scan_empty_blocks((u32::from(expiry) - u32::from(tip)) as usize);
+        assert_eq!(tip, expiry);
+        Some(id)
+    } else {
+        None
+    };
     let c = sim.wallet().conn();
     c.execute(
         "ATTACH DATABASE ?1 AS disk KEY 'SYNTHETIC-ONLY'",
@@ -462,7 +501,6 @@ fn exercise_payment(refusal: bool) {
     c.execute_batch("SELECT sqlcipher_export('disk'); DETACH DATABASE disk;")
         .unwrap();
     open(&path).execute_batch(WALLET_RECOVERY_SCHEMA).unwrap();
-    let to = Address::from(TransparentAddress::PublicKeyHash([5; 20])).to_zcash_address(&network());
     let id = sim
         .create_standard_transaction(&account, to, Zatoshis::const_from_u64(100_000))
         .unwrap()
@@ -472,6 +510,34 @@ fn exercise_payment(refusal: bool) {
         .fee_paid(|_| Ok::<_, zcash_protocol::value::BalanceError>(None))
         .unwrap()
         .unwrap();
+    let mut c = open(&path);
+    let available = |c: &mut Connection| {
+        let db = WalletDb::from_connection(c, network(), SystemClock, ChaCha8Rng::seed_from_u64(3));
+        let target = TargetHeight::from(db.chain_height().unwrap().unwrap() + 1);
+        !db.select_unspent_notes(
+            account.id(),
+            &[ShieldedPool::Sapling],
+            target,
+            &[],
+            LockFilter::Policy(&LockedInputPolicy::Exclude),
+        )
+        .unwrap()
+        .is_empty()
+    };
+    if let Some(old) = sibling {
+        // B is constructed on the first eligible block. Rewind or mine
+        // A in the wallet copy to exercise the defensive refusal checks.
+        let mut db =
+            WalletDb::from_connection(&mut c, network(), SystemClock, ChaCha8Rng::seed_from_u64(3));
+        if scenario == LiveSibling {
+            tip = db.truncate_to_height(tip - 1).unwrap();
+        } else if scenario == MinedSibling {
+            db.set_transaction_status(old, TransactionStatus::Mined(tip))
+                .unwrap();
+            assert_eq!(db.get_tx_height(old).unwrap(), Some(tip));
+        }
+        assert_eq!(available(&mut c), scenario == ExpiredSibling);
+    }
     let sent = SentTransaction::new(
         &tx,
         std::time::SystemTime::now().into(),
@@ -481,9 +547,34 @@ fn exercise_payment(refusal: bool) {
         fee,
         &[],
     );
-    let mut c = open(&path);
     let mut guard = Recovery::open(&mut c, network(), account.id()).unwrap();
     assert_eq!(guard.status(id).unwrap(), "absent");
+    if let Some(old) = sibling {
+        let delivery = guard.send(&sent).unwrap();
+        let allowed = scenario == ExpiredSibling;
+        assert_eq!(guard.refused(delivery).is_ok(), allowed);
+        drop(c);
+        let mut c = open(&path);
+        let guard = Recovery::open(&mut c, network(), account.id()).unwrap();
+        assert_eq!(
+            guard.status(id).unwrap(),
+            if allowed { "refused" } else { "unknown" }
+        );
+        let db =
+            WalletDb::from_connection(&mut c, network(), SystemClock, ChaCha8Rng::seed_from_u64(3));
+        assert!(db.get_transaction(old).unwrap().is_some());
+        assert_eq!(db.get_transaction(id).unwrap().is_none(), allowed);
+        assert_eq!(available(&mut c), allowed);
+        if allowed {
+            // A reorg can revive A. Its input link must still be present.
+            WalletDb::from_connection(&mut c, network(), SystemClock, ChaCha8Rng::seed_from_u64(3))
+                .truncate_to_height(tip - 1)
+                .unwrap();
+            assert!(!available(&mut c));
+        }
+        return;
+    }
+    let refusal = scenario == FirstRefusal;
     if refusal {
         let local = guard.send(&sent).unwrap();
         let attempted = local.raw.clone();
@@ -513,23 +604,12 @@ fn exercise_payment(refusal: bool) {
     assert!(!replay.is_initial());
     assert!(wire == replay.raw);
     assert!(guard.refused(replay).is_err());
-    let db =
-        WalletDb::from_connection(&mut c, network(), SystemClock, ChaCha8Rng::seed_from_u64(3));
-    assert!(db
-        .select_unspent_notes(
-            account.id(),
-            &[ShieldedPool::Sapling],
-            TargetHeight::from(tip + 1),
-            &[],
-            LockFilter::Policy(&LockedInputPolicy::Exclude)
-        )
-        .unwrap()
-        .sapling()
-        .is_empty());
+    assert!(!available(&mut c));
     if refusal {
         return;
     }
-    let mut db = db;
+    let mut db =
+        WalletDb::from_connection(&mut c, network(), SystemClock, ChaCha8Rng::seed_from_u64(3));
     assert_eq!(db.truncate_to_height(previous_tip).unwrap(), previous_tip);
     assert_eq!(db.chain_height().unwrap(), Some(previous_tip));
     let mut guard = Recovery::open(&mut c, network(), account.id()).unwrap();
