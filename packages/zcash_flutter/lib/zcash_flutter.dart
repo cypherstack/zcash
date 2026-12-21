@@ -17,6 +17,7 @@ export 'src/ffi/sapling_send.dart';
 export 'src/ffi/spend_material.dart';
 export 'src/ffi/shielding_send.dart';
 export 'src/ffi/transparent_build_request.dart';
+export 'src/ffi/wallet_db.dart';
 export 'src/ffi/zcash_ffi_bindings.dart';
 export 'src/ffi/zcash_native_assets.dart';
 export 'src/ffi/native_fees.dart';

@@ -41,6 +41,7 @@ const productionWalletNativeFeatureProfile = ZcashNativeFeatureProfile(
     NativeCapability.ironwoodTransactionBuild,
     NativeCapability.zip318Scheduling,
     NativeCapability.zip318Engine,
+    NativeCapability.encryptedWalletDb,
     NativeCapability.transactionRules,
     NativeCapability.memoRead,
   },

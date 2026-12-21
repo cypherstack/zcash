@@ -226,6 +226,14 @@ external Pointer<Utf8> _zcashFfiValidateKey(
 @Native<Pointer<Utf8> Function()>(symbol: 'zcash_ffi_version')
 external Pointer<Utf8> _zcashFfiVersion();
 
+@Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Uint8>)>(
+  symbol: 'zcash_ffi_wallet_db',
+)
+external Pointer<Utf8> walletDatabaseCall(
+  Pointer<Utf8> request,
+  Pointer<Uint8> key,
+);
+
 final Map<String, Pointer<Void> Function()> _addresses = {
   'zcash_ffi_address_type': () =>
       Native.addressOf<NativeFunction<Int32 Function(Pointer<Utf8>)>>(
@@ -411,6 +419,13 @@ final Map<String, Pointer<Void> Function()> _addresses = {
               )
             >
           >(_zcashFfiValidateKey)
+          .cast(),
+  'zcash_ffi_wallet_db': () =>
+      Native.addressOf<
+            NativeFunction<
+              Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Uint8>)
+            >
+          >(walletDatabaseCall)
           .cast(),
   'zcash_ffi_version': () =>
       Native.addressOf<NativeFunction<Pointer<Utf8> Function()>>(

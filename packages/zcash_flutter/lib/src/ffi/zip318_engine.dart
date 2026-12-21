@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:isolate';
 
 import 'package:zcash/zcash.dart';
 
@@ -20,12 +19,16 @@ enum Zip318Operation {
   cancel,
 }
 
-/// Native migration operations return a replacement snapshot. Persist it
-/// atomically with delivery metadata before submitting the extracted bytes.
-/// Treat the snapshot like spending material. Never log or transmit it.
+/// A preview carries no spending authority. Applying a step requires a live
+/// wallet. The returned snapshot contains only its reference and display data.
 base class NativeZip318Engine {
-  const NativeZip318Engine(this.network, {this.regtestNu63ActivationHeight});
+  const NativeZip318Engine(
+    this.network, {
+    this.regtestNu63ActivationHeight,
+    this.database,
+  });
 
+  final Future<Map<String, Object?>> Function(Map<String, Object?>)? database;
   final String network;
   final int? regtestNu63ActivationHeight;
 
@@ -48,6 +51,16 @@ base class NativeZip318Engine {
     );
   }
 
+  /// Recovers the active plan after a commit that outlived the caller.
+  /// The database supplies its own fully scanned tip.
+  Future<Zip318Update?> current() async {
+    final invoke = database;
+    if (invoke == null) return null;
+    final output = await invoke({'op': 'migration', ..._request('current', 0)});
+    final snapshot = output['snapshot'] as Map<String, Object?>?;
+    return snapshot == null ? null : Zip318Update(snapshot: snapshot);
+  }
+
   Future<Zip318Update> apply(
     Zip318Operation operation, {
     required int tip,
@@ -59,8 +72,11 @@ base class NativeZip318Engine {
     String? txid,
     int? rewind,
     int? respaceFrom,
-  }) {
+  }) async {
+    final invoke = database;
+    if (invoke == null) throw StateError('A live Zcash wallet is required');
     final request = {
+      'op': 'migration',
       ..._request(operation.name, tip),
       'snapshot': ?snapshot,
       'id': ?snapshot?['id'],
@@ -78,26 +94,13 @@ base class NativeZip318Engine {
           for (final s in scan.orchard.spends) [s.nullifier, s.tx, s.height],
         ],
       },
-      if (witnesses != null) ...{
-        'orchard_spends': witnesses['orchard_spends'],
-        'orchard_anchor': witnesses['orchard_anchor'],
-        'ironwood_anchor': ?witnesses['ironwood_anchor'],
-        'anchor_height': witnesses['anchor_height'],
-      },
     };
-    return _apply(request);
+    final output = await invoke(request);
+    return Zip318Update(
+      snapshot: output['snapshot']! as Map<String, Object?>,
+      built: output['built'] as Map<String, Object?>?,
+    );
   }
-
-  // Keep only request data in the isolate closure. Scan clients, storage
-  // handles and application callbacks must never cross this boundary.
-  static Future<Zip318Update> _apply(Map<String, Object?> request) =>
-      Isolate.run(() {
-        final output = _run(request);
-        return Zip318Update(
-          snapshot: output['snapshot']! as Map<String, Object?>,
-          built: output['built'] as Map<String, Object?>?,
-        );
-      });
 
   static Map<String, Object?> _run(Map<String, Object?> request) {
     final raw = ZcashFfiBindings.instance.planZip318Migration(
@@ -115,7 +118,7 @@ final class Zip318Update {
   const Zip318Update({required this.snapshot, this.built});
   final Map<String, Object?> snapshot;
 
-  /// Present only on the call that extracts the proof. Preserve these exact
-  /// bytes on retry, including the randomized binding signatures.
+  /// Public checkpoint for a newly proved step. Signed bytes stay in the
+  /// database until the delivery attempt is durably authorized.
   final Map<String, Object?>? built;
 }

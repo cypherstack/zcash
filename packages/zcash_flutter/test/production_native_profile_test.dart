@@ -39,6 +39,7 @@ void main() {
     'transparent_input_derivation',
     'zip318_scheduling',
     'zip318_engine',
+    'encrypted_wallet_db',
     'transaction_rules',
   ]) {
     test('the wallet rejects a library without $key', () {
