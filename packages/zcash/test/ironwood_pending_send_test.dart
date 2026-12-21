@@ -221,6 +221,37 @@ IronwoodPreparedPayments _preparedPayments() {
 
 void main() {
   test(
+    'a WalletDb payment recovers its reservation without a second wire copy',
+    () {
+      final payment = _preparedPayments();
+      final record =
+          (IronwoodPendingSendState()
+                ..addPreparedPayments(payment, createdHeight: 299))
+              .records
+              .single
+              .toJson()
+            ..remove('transaction')
+            ..['wallet_db'] = true;
+      final restored = IronwoodPendingSendRecord.fromJson(record);
+      expect(restored.toJson(), record);
+      expect(restored.transactionHex, isNull);
+      expect(restored.selectedNullifiers, {'a1' * 32});
+      expect(
+        () => IronwoodPendingSendRecord.fromJson({
+          ...record,
+          'transaction': '01',
+        }),
+        throwsA(isA<IronwoodPendingSendException>()),
+      );
+      expect(
+        () =>
+            IronwoodPendingSendRecord.fromJson({...record, 'wallet_db': false}),
+        throwsA(isA<IronwoodPendingSendException>()),
+      );
+    },
+  );
+
+  test(
     'multi-payment restart preserves ordered repeated recipients and memos',
     () {
       final payment = _preparedPayments();

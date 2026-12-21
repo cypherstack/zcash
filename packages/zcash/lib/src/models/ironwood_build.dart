@@ -34,14 +34,7 @@ class IronwoodBuildResult {
 
   final int saplingOutputs;
 
-  /// `1` for a ZIP 318 canonical migration, whose shape is already public.
   final int ironwoodActions;
-
-  final int orchardSpends;
-
-  final int orchardActions;
-
-  final int orchardChangeOutputs;
 
   final int ironwoodSpends;
 
@@ -49,19 +42,11 @@ class IronwoodBuildResult {
 
   final int ironwoodChangeOutputs;
 
-  final bool zip318Canonical;
-
   final int totalInputZatoshis;
 
   final int transparentInputZatoshis;
 
   final int saplingInputZatoshis;
-
-  final int orchardInputZatoshis;
-
-  /// At most [orchardInputZatoshis]: ZIP 258 requires
-  /// `valueBalanceOrchard >= 0`.
-  final int orchardChangeZatoshis;
 
   final int ironwoodInputZatoshis;
 
@@ -92,18 +77,12 @@ class IronwoodBuildResult {
     this.saplingSpends = 0,
     this.saplingOutputs = 0,
     required this.ironwoodActions,
-    this.orchardSpends = 0,
-    this.orchardActions = 0,
-    this.orchardChangeOutputs = 0,
     this.ironwoodSpends = 0,
     this.ironwoodOutputs = 1,
     this.ironwoodChangeOutputs = 0,
-    this.zip318Canonical = false,
     required this.totalInputZatoshis,
     this.transparentInputZatoshis = 0,
     this.saplingInputZatoshis = 0,
-    this.orchardInputZatoshis = 0,
-    this.orchardChangeZatoshis = 0,
     this.ironwoodInputZatoshis = 0,
     this.ironwoodChangeZatoshis = 0,
     required this.nonIronwoodOutputZatoshis,
@@ -119,10 +98,6 @@ class IronwoodBuildResult {
   bool get isDeterministic => rng == 'deterministic';
 
   bool get spendsSapling => saplingSpends > 0;
-
-  bool get spendsOrchard => orchardSpends > 0;
-
-  bool get keptOrchardChange => orchardChangeZatoshis > 0;
 
   bool get spendsIronwood => ironwoodSpends > 0;
 
@@ -158,15 +133,10 @@ class IronwoodBuildResult {
         _nested(json, 'ironwood', 'actions'),
         'ironwood.actions',
       ),
-      orchardSpends: _optionalInt(_nested(json, 'orchard', 'spends')) ?? 0,
-      orchardActions: _optionalInt(_nested(json, 'orchard', 'actions')) ?? 0,
-      orchardChangeOutputs:
-          _optionalInt(_nested(json, 'orchard', 'change_outputs')) ?? 0,
       ironwoodSpends: _optionalInt(_nested(json, 'ironwood', 'spends')) ?? 0,
       ironwoodOutputs: _optionalInt(_nested(json, 'ironwood', 'outputs')) ?? 1,
       ironwoodChangeOutputs:
           _optionalInt(_nested(json, 'ironwood', 'change_outputs')) ?? 0,
-      zip318Canonical: json['zip318_canonical'] == true,
       totalInputZatoshis: _requireInt(
         json['total_input_zatoshis'],
         'total_input_zatoshis',
@@ -174,8 +144,6 @@ class IronwoodBuildResult {
       transparentInputZatoshis:
           _optionalInt(json['transparent_input_zatoshis']) ?? 0,
       saplingInputZatoshis: _optionalInt(json['sapling_input_zatoshis']) ?? 0,
-      orchardInputZatoshis: _optionalInt(json['orchard_input_zatoshis']) ?? 0,
-      orchardChangeZatoshis: _optionalInt(json['orchard_change_zatoshis']) ?? 0,
       ironwoodInputZatoshis: _optionalInt(json['ironwood_input_zatoshis']) ?? 0,
       ironwoodChangeZatoshis:
           _optionalInt(json['ironwood_change_zatoshis']) ?? 0,
@@ -211,7 +179,6 @@ class IronwoodFeeQuote {
     required this.nonIronwoodOutputZatoshis,
     required this.maxIronwoodOutputZatoshis,
     required this.ironwoodSpends,
-    required this.orchardSpends,
     required this.saplingSpends,
     required this.transparentInputs,
   });
@@ -231,7 +198,6 @@ class IronwoodFeeQuote {
   final int? maxIronwoodOutputZatoshis;
 
   final int ironwoodSpends;
-  final int orchardSpends;
   final int saplingSpends;
   final int transparentInputs;
 
@@ -263,7 +229,6 @@ class IronwoodFeeQuote {
         json['max_ironwood_output_zatoshis'],
       ),
       ironwoodSpends: _requireInt(json['ironwood_spends'], 'ironwood_spends'),
-      orchardSpends: _requireInt(json['orchard_spends'], 'orchard_spends'),
       saplingSpends: _requireInt(json['sapling_spends'], 'sapling_spends'),
       transparentInputs: _requireInt(
         json['transparent_inputs'],

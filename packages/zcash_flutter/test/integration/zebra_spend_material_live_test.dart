@@ -1,7 +1,6 @@
 @TestOn('vm')
 library;
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
@@ -9,30 +8,22 @@ import 'package:zcash_flutter/zcash_flutter.dart';
 
 import 'harness.dart';
 import 'lightwalletd_harness.dart';
-
-const _seedHex =
-    '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
-    '202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f';
-const _accountFingerprint = 'spend-material-live-account-0';
+import 'wallet_db_harness.dart';
 
 void main() {
   final consensusSchedule = ZebraConsensusSchedule.stagedNu63(
     activationHeight: 130,
   );
   final nu63Activation = consensusSchedule.nativeRegtestNu63ActivationHeight!;
-  final ffiPath = Platform.environment['ZCASH_FFI_LIB'] ?? '';
   final enabled =
       Platform.environment.containsKey('ZEBRA_INTEGRATION') &&
-      Platform.environment.containsKey('LIGHTWALLETD_INTEGRATION') &&
-      ffiPath.isNotEmpty;
+      Platform.environment.containsKey('LIGHTWALLETD_INTEGRATION');
 
   test(
-    'sync → serialize → restore → acquire → build → broadcast → mine → observe',
+    'reopened WalletDb proposes, signs and mines a payment from local trees',
     () async {
-      final ffi = ZcashFfiBindings.open(ffiPath);
-      requireProductionWalletNativeCapabilities(
-        nativeCapabilities(bindings: ffi),
-      );
+      final dir = await Directory.systemTemp.createTemp('ironwood-wallet-');
+      WalletDbHarness? wallet;
       ZebraHarness? zebra;
       LightwalletdHarness? lightwalletd;
       try {
@@ -46,11 +37,6 @@ void main() {
           backend: LightwalletdBackend.zebra(rpcPort: zebra.rpcPort),
         );
 
-        final metadata = deriveNativeAccountMetadata(
-          seedHex: _seedHex,
-          network: ZcashNetwork.regtest,
-          bindings: ffi,
-        );
         final tipBeforeShield = await zebra.client.getBlockCount();
         final shielding = prepareNativeShieldingSend(
           network: ZcashNetwork.regtest,
@@ -68,151 +54,95 @@ void main() {
           ),
           regtestNu63ActivationHeight: nu63Activation,
           allowExperimentalBuild: true,
-          bindings: ffi,
         );
-        await zebra.client.sendRawTransaction(shielding.transactionHex);
-        await zebra.mineBlocks(1);
+        await zebra.mineAcceptedTransaction(
+          await zebra.client.sendRawTransaction(shielding.transactionHex),
+        );
         final shieldHeight = await zebra.client.getBlockCount();
-        await lightwalletd.waitForSyncHeight(
-          shieldHeight,
-          readBackendHeight: zebra.client.getBlockCount,
+        wallet = WalletDbHarness(
+          zebra: zebra,
+          lightwalletd: lightwalletd,
+          activation: nu63Activation,
+          birthday: shieldHeight,
+          directory: dir,
         );
-
-        final prior = await zebra.client.getTreeState('${shieldHeight - 1}');
-        final wallet = ZcashWalletSyncState.atBirthday(
-          network: ZcashAddressNetwork.regtest,
-          cursor: ZcashLightwalletdSyncCursor.fromTreeState(prior),
-          accountFingerprint: _accountFingerprint,
-        );
-        await openNativeLightwalletdSync(
-          client: lightwalletd.client,
-          wallet: wallet,
-          ufvk: metadata.ufvk,
-          network: ZcashNetwork.regtest,
-          bindings: ffi,
-        ).syncToTip();
-        expect(wallet.ironwood.notes, hasLength(1));
-        expect(wallet.ironwood.notes.single.witness, isNull);
-
-        final restored = ZcashWalletSyncState.fromJson(
-          (jsonDecode(jsonEncode(wallet.toJson())) as Map)
-              .cast<String, Object?>(),
-        );
-        // More blocks than one piece of the witness scan holds, so that the
-        // witness is carried from one native scan into the next.
+        await wallet.open(create: true);
+        expect(await wallet.sync(), shieldHeight);
+        await wallet.close();
         await zebra.mineBlocks(3);
-        final anchorHeight = await zebra.client.getBlockCount();
-        await lightwalletd.waitForSyncHeight(
-          anchorHeight,
-          readBackendHeight: zebra.client.getBlockCount,
+        await wallet.open();
+        final tip = await wallet.sync();
+        final note = await wallet.deposit('ironwood');
+        expect(note.witness, isNull);
+        expect(note.height, shieldHeight);
+        final db = wallet.db;
+        final request = {
+          'op': 'delivery',
+          'source': 'ironwood',
+          'tip': tip,
+          'expiry': tip + 41,
+          'payments': [
+            {
+              'address': kIronwoodProofUnifiedAddress,
+              'amount': note.value ~/ 2,
+              'pool': 'ironwood',
+              'memo': '616263',
+            },
+          ],
+          'nullifiers': [note.nullifier!],
+          'send_all': false,
+        };
+        final preview = await db({...request, 'action': 'preview'});
+        final signed = await db({
+          ...request,
+          'action': 'prepare',
+          'seed': kMinerSeedHex,
+        });
+        expect(signed['fee'], preview['fee']);
+        expect(signed['change'], preview['change']);
+        final txid = signed['txid'] as String;
+        final delivery = {'op': 'delivery', 'txid': txid};
+        final attempt = await db({
+          ...delivery,
+          'action': 'begin',
+          'token': signed['token'],
+          'migration': false,
+          'retry': false,
+        });
+        final response = await zebra.client.sendRawTransaction(
+          attempt['hex'] as String,
         );
-        final request = ZcashSpendMaterialRequest.ironwood(
-          accountFingerprint: restored.accountFingerprint,
-          notes: restored.ironwood.notes,
-          anchorHeight: anchorHeight,
-        );
-        final source = NativeLightwalletdSpendMaterialSource(
-          client: lightwalletd.client,
-          ufvk: metadata.ufvk,
-          network: ZcashNetwork.regtest,
-          bindings: ffi,
-        );
-        final pieces = <int>[];
-        final material = await acquireNativeSpendMaterial(
-          wallet: restored,
-          request: request,
-          source: source,
-          chunkBlocks: 2,
-          onProgress: (scanned, _) => pieces.add(scanned),
-        );
-        expect(pieces, [2, 4]);
-
-        final note = material.notes.single;
-        final prepared = prepareNativeIronwoodSend(
-          network: ZcashNetwork.regtest,
-          scan: material.scan,
-          toAddress: kIronwoodProofUnifiedAddress,
-          amountZatoshis: note.value ~/ 2,
-          targetHeight: anchorHeight + 1,
-          seedHex: _seedHex,
-          regtestNu63ActivationHeight: nu63Activation,
-          allowExperimentalIronwoodBuild: true,
-          bindings: ffi,
-        );
-        restored.pendingIronwoodSends.addPrepared(
-          prepared,
-          actualDestinationPool: IronwoodDestinationPool.ironwood,
-          createdHeight: anchorHeight,
-        );
-        final durableBeforeBroadcast = ZcashWalletSyncState.fromJson(
-          (jsonDecode(jsonEncode(restored.toJson())) as Map)
-              .cast<String, Object?>(),
-        );
-        final receipt = await broadcastIronwoodSend(
-          send: prepared,
-          pendingSends: durableBeforeBroadcast.pendingIronwoodSends,
-          chainHeight: anchorHeight,
-          submit: zebra.client.sendRawTransaction,
-          isRejection: (error) => error is ZebraRpcException,
-        );
-        final minedHash = (await zebra.mineBlocks(1)).single;
-        expect(
-          (await zebra.client.getBlock(minedHash)).transactions,
-          contains(receipt.txid),
-        );
-
-        final spendHeight = await zebra.client.getBlockCount();
-        await lightwalletd.waitForSyncHeight(
-          spendHeight,
-          readBackendHeight: zebra.client.getBlockCount,
-        );
-        final observationCursor = ZcashLightwalletdSyncCursor.fromTreeState(
-          await source.fetchTreeState(anchorHeight),
-        );
-        final observedRange = await source.fetchRange(
-          anchorHeight + 1,
-          spendHeight,
-        );
-        final observation = await source.scan(
-          observationCursor.scanInputFor(
-            observedRange,
-            network: 'regtest',
-            watchedNullifiers: ZcashWatchedNullifiers.forPool('ironwood', [
-              note.nullifier!,
-            ]),
-          ),
-        );
-        expect(receipt.isConfirmedBy(observation), isTrue);
-        durableBeforeBroadcast.pendingIronwoodSends.reconcileWithScan(
-          scan: observation,
-          canonicalBlockHashAt: (height) => height == spendHeight
-              ? blockHashFromDisplayedHash(minedHash)
-              : null,
-          scannedBlockHashAt: (height) {
-            for (final block in observedRange.blocks) {
-              if (block.height.toInt() == height) {
-                return ZcashLightwalletdScanSource([block]).lastBlockHash;
-              }
-            }
-            return null;
-          },
-        );
-        expect(
-          durableBeforeBroadcast
-              .pendingIronwoodSends
-              .records
-              .single
-              .isConfirmed,
-          isTrue,
-        );
+        expect(response == txid, isTrue);
+        await db({
+          ...delivery,
+          'action': 'accepted',
+          'attempt': attempt['attempt'],
+        });
+        await zebra.mineAcceptedTransaction(txid);
+        final height = await wallet.sync();
+        final view = await db({'op': 'view'});
+        final page = await db({
+          'op': 'history',
+          'offset': 0,
+          'revision': view['revision'],
+        });
+        final payment = (page['entries'] as List).cast<Map>().first;
+        expect(payment['height'], height);
+        expect(payment['fee'], signed['fee']);
+        expect(payment['spent'], note.value);
+        final memos = await db({'op': 'memos', 'txid': txid, 'height': height});
+        expect(memos['known'], isTrue);
+        expect((memos['memos'] as List).contains('616263'), isTrue);
       } finally {
+        await wallet?.close();
+        await dir.delete(recursive: true);
         await lightwalletd?.shutdown();
         await zebra?.shutdown();
       }
     },
     skip: enabled
         ? false
-        : 'needs ZEBRA_INTEGRATION, LIGHTWALLETD_INTEGRATION, ZCASH_FFI_LIB, '
+        : 'needs ZEBRA_INTEGRATION, LIGHTWALLETD_INTEGRATION, '
               'an Ironwood-aware ZEBRA_BIN, and LIGHTWALLETD_BIN or a '
               'digest-pinned LIGHTWALLETD_DOCKER_IMAGE',
     timeout: const Timeout(Duration(minutes: 10)),

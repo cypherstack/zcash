@@ -5,7 +5,6 @@ import 'package:grpc/grpc.dart';
 
 import 'grpc/service.pbgrpc.dart' hide Duration;
 import 'grpc/compact_formats.pb.dart';
-import 'models/spend_material.dart' show ZcashSubtreeRoot;
 import 'socks5_transport.dart';
 
 export 'grpc/compact_formats.pb.dart';
@@ -294,4 +293,16 @@ String _rangeLabel(BlockRange range) {
 
   return '${idLabel(range.start, range.hasStart())}..'
       '${idLabel(range.end, range.hasEnd())}';
+}
+
+/// The root of a complete subtree of 2^16 leaves of a note commitment tree,
+/// and the height of the block whose commitments completed it.
+class ZcashSubtreeRoot {
+  const ZcashSubtreeRoot({
+    required this.rootHex,
+    required this.completingHeight,
+  });
+
+  final String rootHex;
+  final int completingHeight;
 }

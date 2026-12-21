@@ -135,16 +135,24 @@ void main() {
         32,
         (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),
       ).join();
-      final source = NativeLightwalletdSpendMaterialSource(
-        client: client!,
-        ufvk: deriveNativeAccountMetadata(
-          seedHex: seedHex,
-          network: ZcashNetwork.mainnet,
-        ).ufvk,
+      final ufvk = deriveNativeAccountMetadata(
+        seedHex: seedHex,
         network: ZcashNetwork.mainnet,
-      );
+      ).ufvk;
+      Future<ZcashScanResult> scanRoots(ScanInputEnvelope input) async =>
+          ZcashScanResult.fromRawJson(
+            ZcashFfiBindings.instance.scanCompactBlocksRaw(
+              ufvk,
+              'main',
+              input.encode(),
+            ),
+            redactSensitive: [ufvk],
+            allowExperimentalOrchardNotes: true,
+          );
       final anchorHeight = await client!.getTipHeight() - 100;
-      final state = await source.fetchTreeState(anchorHeight);
+      final state = treeStateFromLightwalletd(
+        await client!.getTreeStateAtHeight(anchorHeight),
+      );
       final frontiers = {
         'sapling': state.sapling?.finalState,
         'orchard': state.orchard?.finalState,
@@ -154,16 +162,16 @@ void main() {
         final frontier = frontiers[pool];
         if (frontier == null || frontier.isEmpty) continue;
         final roots = [
-          for (final root in await source.fetchSubtreeRoots(pool))
+          for (final root in await client!.getCompleteSubtreeRoots(pool))
             if (root.completingHeight <= anchorHeight) root.rootHex,
         ];
         if (pool != 'ironwood') {
           expect(roots, isNotEmpty, reason: '$pool has complete subtrees');
         }
         // The scan refuses roots that do not hash to the frontier's root.
-        final scan = await source.scan(
+        final scan = await scanRoots(
           ScanInputEnvelope(
-            network: source.network,
+            network: 'main',
             includeSaplingWitnesses: pool == 'sapling',
             includeOrchardWitnesses: pool != 'sapling',
             priorSaplingFrontier: pool == 'sapling' ? frontier : null,
@@ -173,13 +181,17 @@ void main() {
             blocks: const [],
           ),
         );
-        expect(ZcashSpendMaterial.anchorOf(scan, pool), isNotNull);
+        expect(switch (pool) {
+          'sapling' => scan.saplingAnchor,
+          'orchard' => scan.orchardAnchor,
+          _ => scan.ironwoodAnchor,
+        }, isNotNull);
         // A root out of place is refused.
         if (roots.length > 1) {
           await expectLater(
-            source.scan(
+            scanRoots(
               ScanInputEnvelope(
-                network: source.network,
+                network: 'main',
                 includeSaplingWitnesses: pool == 'sapling',
                 includeOrchardWitnesses: pool != 'sapling',
                 priorSaplingFrontier: pool == 'sapling' ? frontier : null,

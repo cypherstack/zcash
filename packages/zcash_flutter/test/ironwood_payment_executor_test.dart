@@ -44,7 +44,6 @@ class _Backend implements IronwoodPaymentBackend {
       maxIronwoodOutputZatoshis:
           input - nonIronwood - additionalIronwood - 10000,
       ironwoodSpends: request.ironwoodSpends.length,
-      orchardSpends: 0,
       saplingSpends: request.saplingSpends.length,
       transparentInputs: 0,
     );

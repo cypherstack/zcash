@@ -31,11 +31,10 @@ void main() {
   String? preActivationTxHex;
   String? preActivationTxid;
   int? shieldBlockHeight;
-  int? migrationBlockHeight;
-  int? migratedDenomination;
-  int? retainedOrchardChange;
-  ZcashScannedNote? migratedIronwoodNote;
-  String? migratedIronwoodAnchor;
+  int? ironwoodHeight;
+  int? ironwoodValue;
+  ZcashScannedNote? shieldedIronwoodNote;
+  String? shieldedIronwoodAnchor;
   int? ironwoodSpendBlockHeight;
   String? ironwoodSpendTxid;
   int? paymentBlockHeight;
@@ -210,6 +209,7 @@ void main() {
           bindings: ffi,
         );
 
+        ironwoodValue = built.ironwoodOutputZatoshis;
         expect(built.version, 'v6');
         expect(built.consensusBranchId, 'nu6.3');
         expect(built.ironwoodActions, 2);
@@ -221,6 +221,7 @@ void main() {
         expect(txid, built.txid);
 
         final hash = await harness!.mineAcceptedTransaction(txid);
+        ironwoodHeight = await harness!.client.getBlockCount();
         final block = await harness!.client.getBlock(hash);
         expect(
           block.transactions,
@@ -233,121 +234,13 @@ void main() {
       },
     );
 
-    test('a ZIP 318 canonical migration moves the note into Ironwood', () async {
-      if (harness == null || shieldBlockHeight == null) {
-        fail(
-          'the discovered pre-activation Orchard note prerequisite did not complete',
-        );
-      }
-
-      final rawBlock = await harness!.client.getRawBlock('$shieldBlockHeight');
-      final converted = ZcashCompactBlockConversion.fromJson(
-        _nativeOk(
-          ffi!.compactBlocksFromRawBlocks(
-            encodeCompactBlockRequest(
-              network: 'regtest',
-              rawBlockHex: [rawBlock],
-              regtestNu63ActivationHeight: nu63Activation,
-            ),
-          ),
-        ),
-      );
-      expect(converted.blocks.single.orchardActions, 2);
-
-      final ufvk = _regtestScanUfvk();
-      final scanned = ZcashScanResult.fromJson(
-        _nativeOk(
-          ffi!.scanCompactBlocksRaw(
-            ufvk,
-            'regtest',
-            jsonEncode({
-              'include_orchard_witnesses': true,
-              'blocks': converted.toScanEntries(),
-            }),
-          ),
-        ),
-        allowExperimentalOrchardNotes: true,
-      );
-      final note = scanned.notes.firstWhere(
-        (n) => n.pool == 'orchard',
-        orElse: () => throw StateError('no Orchard note found: $scanned'),
-      );
-      final orchardAnchor = scanned.orchardAnchor;
-      expect(orchardAnchor, isNotNull);
-
-      // ZIP 318's smallest denomination (0.01 ZEC); the rest stays as change.
-      const denomination = 1000000;
-      const canonicalFee = 15000;
-      // ZIP 318 canonical expiry: last multiple of EXPIRY_MODULUS (34560) at
-      // or below the broadcast height, plus two more.
-      const canonicalExpiry = 2 * 34560;
-      final change = note.value - denomination - canonicalFee;
-      expect(change, greaterThan(0));
-
-      final tip = await harness!.client.getBlockCount();
-      expect(tip, greaterThanOrEqualTo(nu63Activation));
-      final treeState = await harness!.client.getTreeState('$tip');
-
-      final built = buildNativeIronwoodTransaction(
-        network: ZcashNetwork.regtest,
-        targetHeight: tip + 1,
-        regtestNu63ActivationHeight: nu63Activation,
-        expiryHeight: canonicalExpiry,
-        anchor: IronwoodAnchorSource.tree(treeState.ironwood?.finalState ?? ''),
-        inputs: const [],
-        orchardSpends: [
-          IronwoodBuildOrchardSpendNote.fromScannedNote(
-            note,
-            anchorHex: orchardAnchor!,
-          ),
-        ],
-        orchardChangeZatoshis: change,
-        seedHex: _testSeedHex,
-        ironwoodOutput: const IronwoodBuildOutput(
-          address: kIronwoodProofUnifiedAddress,
-          valueZatoshis: denomination,
-        ),
-        allowExperimentalIronwoodBuild: true,
-        bindings: ffi,
-      );
-
-      expect(built.zip318Canonical, isTrue);
-      expect(built.spendsOrchard, isTrue);
-      expect(built.version, 'v6');
-      expect(built.consensusBranchId, 'nu6.3');
-      expect(built.feeZatoshis, canonicalFee);
-      expect(built.orchardActions, 2);
-      expect(built.ironwoodActions, 1);
-      expect(built.ironwoodOutputZatoshis, denomination);
-      expect(built.expiryHeight, canonicalExpiry);
-
-      final txid = await harness!.client.sendRawTransaction(
-        built.transactionHex,
-      );
-      expect(txid, built.txid);
-
-      final hash = await harness!.mineAcceptedTransaction(txid);
-      final block = await harness!.client.getBlock(hash);
-      expect(
-        block.transactions,
-        contains(built.txid),
-        reason:
-            'an Orchard note, created before activation, scanned without a '
-            'lightwalletd, and migrated into Ironwood in the ZIP 318 canonical '
-            'shape — accepted and mined by a real node',
-      );
-      migrationBlockHeight = await harness!.client.getBlockCount();
-      migratedDenomination = denomination;
-      retainedOrchardChange = change;
-    });
-
-    test('the migrated funds are visible in the Ironwood pool', () async {
-      if (harness == null || migrationBlockHeight == null) {
-        fail('the mined ZIP 318 migration prerequisite did not complete');
+    test('the two pools are discovered independently', () async {
+      if (harness == null || ironwoodHeight == null) {
+        fail('the Ironwood shielding prerequisite did not complete');
       }
 
       final rawBlocks = <String>[
-        for (var h = shieldBlockHeight!; h <= migrationBlockHeight!; h++)
+        for (var h = shieldBlockHeight!; h <= ironwoodHeight!; h++)
           await harness!.client.getRawBlock('$h'),
       ];
       final converted = ZcashCompactBlockConversion.fromJson(
@@ -361,8 +254,8 @@ void main() {
           ),
         ),
       );
-      expect(converted.orchardCommitmentTreeSize, greaterThanOrEqualTo(4));
-      expect(converted.ironwoodCommitmentTreeSize, greaterThanOrEqualTo(3));
+      expect(converted.orchardCommitmentTreeSize, 2);
+      expect(converted.ironwoodCommitmentTreeSize, 2);
 
       final scanned = ZcashScanResult.fromJson(
         _nativeOk(
@@ -379,19 +272,17 @@ void main() {
       );
 
       final ironwood = scanned.notes
-          .where(
-            (n) => n.pool == 'ironwood' && n.height == migrationBlockHeight,
-          )
+          .where((n) => n.pool == 'ironwood' && n.height == ironwoodHeight)
           .toList();
       expect(
         ironwood,
         hasLength(1),
         reason:
-            'the migration created exactly one Ironwood note, and it must be '
+            'shielding created exactly one Ironwood note, and it must be '
             'discoverable by the same account key that received the Orchard '
             'one — ZIP 229 adds no Ironwood address, so no new key is involved',
       );
-      expect(ironwood.single.value, migratedDenomination);
+      expect(ironwood.single.value, ironwoodValue);
       expect(
         ironwood.single.noteVersion,
         'v3',
@@ -400,20 +291,15 @@ void main() {
             'would mean it had been read out of the wrong pool',
       );
 
-      final change = scanned.notes
-          .where((n) => n.pool == 'orchard' && n.height == migrationBlockHeight)
-          .toList();
-      expect(change, hasLength(1));
-      expect(change.single.value, retainedOrchardChange);
-      expect(change.single.noteVersion, 'v2');
+      final orchard = scanned.notes.singleWhere((n) => n.pool == 'orchard');
+      expect(orchard.height, shieldBlockHeight);
+      expect(orchard.noteVersion, 'v2');
 
       expect(scanned.orchardAnchor, isNotNull);
       expect(scanned.ironwoodAnchor, isNotNull);
       expect(scanned.ironwoodAnchor, isNot(scanned.orchardAnchor));
 
-      final treeState = await harness!.client.getTreeState(
-        '$migrationBlockHeight',
-      );
+      final treeState = await harness!.client.getTreeState('$ironwoodHeight');
       expect(treeState.ironwood?.finalState, isNotNull);
       expect(
         ironwood.single.commitmentPosition,
@@ -423,18 +309,18 @@ void main() {
             'not the Orchard one',
       );
 
-      migratedIronwoodNote = ironwood.single;
-      migratedIronwoodAnchor = scanned.ironwoodAnchor;
+      shieldedIronwoodNote = ironwood.single;
+      shieldedIronwoodAnchor = scanned.ironwoodAnchor;
     });
 
-    test('the migrated Ironwood note can be spent', () async {
-      if (harness == null || migratedIronwoodNote == null) {
+    test('the shielded Ironwood note can be spent', () async {
+      if (harness == null || shieldedIronwoodNote == null) {
         fail(
-          'the discovered migrated Ironwood note prerequisite did not complete',
+          'the discovered shielded Ironwood note prerequisite did not complete',
         );
       }
 
-      final note = migratedIronwoodNote!;
+      final note = shieldedIronwoodNote!;
       const change = 400000;
       final tip = await harness!.client.getBlockCount();
 
@@ -442,12 +328,12 @@ void main() {
         network: ZcashNetwork.regtest,
         targetHeight: tip + 1,
         regtestNu63ActivationHeight: nu63Activation,
-        anchor: IronwoodAnchorSource.anchor(migratedIronwoodAnchor!),
+        anchor: IronwoodAnchorSource.anchor(shieldedIronwoodAnchor!),
         inputs: const [],
         ironwoodSpends: [
           IronwoodBuildIronwoodSpendNote.fromScannedNote(
             note,
-            anchorHex: migratedIronwoodAnchor!,
+            anchorHex: shieldedIronwoodAnchor!,
           ),
         ],
         seedHex: _testSeedHex,
@@ -467,12 +353,12 @@ void main() {
         network: ZcashNetwork.regtest,
         targetHeight: tip + 1,
         regtestNu63ActivationHeight: nu63Activation,
-        anchor: IronwoodAnchorSource.anchor(migratedIronwoodAnchor!),
+        anchor: IronwoodAnchorSource.anchor(shieldedIronwoodAnchor!),
         inputs: const [],
         ironwoodSpends: [
           IronwoodBuildIronwoodSpendNote.fromScannedNote(
             note,
-            anchorHex: migratedIronwoodAnchor!,
+            anchorHex: shieldedIronwoodAnchor!,
           ),
         ],
         seedHex: _testSeedHex,
@@ -500,7 +386,6 @@ void main() {
       );
 
       expect(built.spendsIronwood, isTrue);
-      expect(built.zip318Canonical, isFalse);
       expect(built.version, 'v6');
       expect(built.consensusBranchId, 'nu6.3');
       expect(built.ironwoodInputZatoshis, note.value);
@@ -509,7 +394,6 @@ void main() {
         built.ironwoodOutputZatoshis,
         note.value - change - built.feeZatoshis,
       );
-      expect(built.spendsOrchard, isFalse);
       expect(built.vin, 0);
 
       final txid = await harness!.client.sendRawTransaction(
@@ -522,10 +406,7 @@ void main() {
       expect(
         block.transactions,
         contains(built.txid),
-        reason:
-            'an Ironwood note, created by this repo migrating out of Orchard, '
-            'spent by this repo and mined by a real node — the pool is no '
-            'longer write-only',
+        reason: 'the node mined the spend of the shielded Ironwood note',
       );
       ironwoodSpendBlockHeight = await harness!.client.getBlockCount();
       ironwoodSpendTxid = built.txid;
@@ -534,12 +415,12 @@ void main() {
         network: ZcashNetwork.regtest,
         targetHeight: tip + 2,
         regtestNu63ActivationHeight: nu63Activation,
-        anchor: IronwoodAnchorSource.anchor(migratedIronwoodAnchor!),
+        anchor: IronwoodAnchorSource.anchor(shieldedIronwoodAnchor!),
         inputs: const [],
         ironwoodSpends: [
           IronwoodBuildIronwoodSpendNote.fromScannedNote(
             note,
-            anchorHex: migratedIronwoodAnchor!,
+            anchorHex: shieldedIronwoodAnchor!,
           ),
         ],
         seedHex: _testSeedHex,
@@ -564,7 +445,7 @@ void main() {
         fail('the mined Ironwood spend prerequisite did not complete');
       }
 
-      final note = migratedIronwoodNote!;
+      final note = shieldedIronwoodNote!;
       final nullifier = note.nullifier;
       expect(
         nullifier,
@@ -606,7 +487,7 @@ void main() {
         spends,
         hasLength(1),
         reason:
-            'the migrated Ironwood note was spent on this chain, and the '
+            'the shielded Ironwood note was spent on this chain, and the '
             'nullifier the scanner exported for it is the one the spending '
             'transaction revealed',
       );
@@ -626,7 +507,7 @@ void main() {
         spends.single.tx,
         isNot(spentNote.tx),
         reason:
-            'the note arrived in the migration and left in the spend; two '
+            'the note arrived in the shielding transaction and left in the spend; two '
             'transactions, and both are named the same way',
       );
 
@@ -720,29 +601,29 @@ void main() {
         spends: scanned.spends,
       );
 
-      final migrated = notes.tracked
-          .where((t) => t.note.nullifier == migratedIronwoodNote!.nullifier)
+      final shielded = notes.tracked
+          .where((t) => t.note.nullifier == shieldedIronwoodNote!.nullifier)
           .toList();
-      expect(migrated, hasLength(1));
+      expect(shielded, hasLength(1));
       expect(
-        migrated.single.status,
+        shielded.single.status,
         IronwoodNoteStatus.spent,
         reason:
             'this note was spent on this chain; a wallet still offering it '
             'would build a transaction the network rejects',
       );
-      expect(migrated.single.spend!.height, ironwoodSpendBlockHeight);
+      expect(shielded.single.spend!.height, ironwoodSpendBlockHeight);
 
       for (final note in notes.spendable) {
         expect(
           note.nullifier,
-          isNot(migratedIronwoodNote!.nullifier),
+          isNot(shieldedIronwoodNote!.nullifier),
           reason: 'the spent note must not appear in the spendable set',
         );
       }
       expect(
         notes.spendableZatoshis,
-        lessThan(notes.spendableZatoshis + migratedIronwoodNote!.value),
+        lessThan(notes.spendableZatoshis + shieldedIronwoodNote!.value),
       );
       expect(
         notes.spendable,
@@ -755,7 +636,7 @@ void main() {
       expect(
         notes.tracked.every((t) => t.note.pool == 'ironwood'),
         isTrue,
-        reason: 'the Orchard change note from the migration is not this set\'s',
+        reason: 'the pre-activation Orchard note is not this set\'s',
       );
     });
 

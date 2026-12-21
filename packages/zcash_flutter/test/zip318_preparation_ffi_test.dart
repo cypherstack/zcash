@@ -15,12 +15,16 @@ void main() {
         regtestNu63ActivationHeight: 100,
       );
       expect(plan.transfers, isNotEmpty);
-      final denominations = const Zip318Denominations();
       for (final transfer in plan.transfers) {
         expect(
-          denominations.isCanonical(transfer.denominationZatoshis),
-          isTrue,
+          transfer.denominationZatoshis,
+          inInclusiveRange(1000000, 1000000000000),
         );
+        var units = transfer.denominationZatoshis;
+        while (units % 10 == 0) {
+          units ~/= 10;
+        }
+        expect(units, anyOf(1, 2, 5));
         expect(transfer.feeZatoshis, plan.transferFeeZatoshis);
         expect(transfer.broadcastHeight, greaterThanOrEqualTo(1000));
         expect(transfer.expiryHeight % 34560, 0);
@@ -45,6 +49,48 @@ void main() {
         );
         expect(preparation.broadcastHeight, greaterThanOrEqualTo(1000));
       }
+    });
+
+    test('the signed-plan preview uses ZIP 318 denominations and expiry', () {
+      const engine = NativeZip318Engine(
+        'regtest',
+        regtestNu63ActivationHeight: 100,
+      );
+      const denominations = [
+        10000000000,
+        2000000000,
+        200000000,
+        100000000,
+        20000000,
+        20000000,
+        5000000,
+      ];
+      const total =
+          12345000000 +
+          7 * zip318TransferFeeZatoshis +
+          zip318PreparationFeeZatoshis;
+      final note = ZcashScannedNote(
+        pool: 'orchard',
+        tx: '00' * 32,
+        nullifier: '01' * 32,
+        output: 0,
+        value: total,
+        height: 99,
+      );
+      final plan = engine.preview(1000, [note]).plan;
+      expect(plan.preparations, hasLength(1));
+      expect(
+        plan.transfers.map((t) => t.denominationZatoshis),
+        unorderedEquals(denominations),
+      );
+      expect(plan.migratedZatoshis + plan.totalFeeZatoshis, total);
+      expect(plan.residualZatoshis, 0);
+      final prepared = plan.preparations.single.broadcastHeight;
+      for (final transfer in plan.transfers) {
+        expect(transfer.broadcastHeight, greaterThanOrEqualTo(prepared));
+        expect(transfer.expiryHeight, 2 * 34560);
+      }
+      expect(() => engine.preview(1000, [note, note]), throwsStateError);
     });
 
     test('funds the exact crossing at the first mineable height', () {

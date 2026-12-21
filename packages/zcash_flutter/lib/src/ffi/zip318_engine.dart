@@ -65,8 +65,6 @@ base class NativeZip318Engine {
     Zip318Operation operation, {
     required int tip,
     Map<String, Object?>? snapshot,
-    ZcashWalletSyncState? scan,
-    Map<String, Object?>? witnesses,
     String? ticket,
     String? seedHex,
     String? txid,
@@ -85,15 +83,6 @@ base class NativeZip318Engine {
       'txid': ?txid,
       'rewind': ?rewind,
       'respace_from': ?respaceFrom,
-      if (scan != null) ...{
-        'notes': [
-          for (final n in scan.orchard.notes)
-            if (n.nullifier != null) [n.nullifier, n.height],
-        ],
-        'spent': [
-          for (final s in scan.orchard.spends) [s.nullifier, s.tx, s.height],
-        ],
-      },
     };
     final output = await invoke(request);
     return Zip318Update(

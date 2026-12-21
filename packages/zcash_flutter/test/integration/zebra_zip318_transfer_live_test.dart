@@ -1,7 +1,6 @@
 @TestOn('vm')
 library;
 
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -10,36 +9,23 @@ import 'package:zcash_flutter/zcash_flutter.dart';
 
 import 'harness.dart';
 import 'lightwalletd_harness.dart';
+import 'wallet_db_harness.dart';
 
-const _seedHex =
-    '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
-    '202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f';
-const _accountFingerprint = 'zip318-live-account-0';
-
-// Needs an Ironwood-aware ZEBRA_BIN, LIGHTWALLETD_BIN or a digest-pinned
-// LIGHTWALLETD_DOCKER_IMAGE, and a ZCASH_FFI_LIB with orchard-tx-build,
-// orchard-note-discovery, ironwood-note-discovery and ironwood-tx-build.
 // ZIP 258 closes Orchard at NU6.3, so the Orchard note is made below it.
 void main() {
   final consensusSchedule = ZebraConsensusSchedule.stagedNu63(
     activationHeight: 130,
   );
   final nu63Activation = consensusSchedule.nativeRegtestNu63ActivationHeight!;
-  final parameters = Zip318Parameters.forNetwork(
-    ZcashConsensusNetwork.regtest,
-    regtestNu63ActivationHeight: nu63Activation,
-  );
-  final ffiPath = Platform.environment['ZCASH_FFI_LIB'] ?? '';
   final enabled =
       Platform.environment.containsKey('ZEBRA_INTEGRATION') &&
-      Platform.environment.containsKey('LIGHTWALLETD_INTEGRATION') &&
-      ffiPath.isNotEmpty;
+      Platform.environment.containsKey('LIGHTWALLETD_INTEGRATION');
 
   test(
-    'an Orchard note moves to Ironwood in two scheduled ZIP 318 transfers, '
-    'the second funded by the change of the first',
+    'a wallet reopens its signed migration and mines two scheduled transfers',
     () async {
-      final ffi = ZcashFfiBindings.open(ffiPath);
+      final dir = await Directory.systemTemp.createTemp('zip318-');
+      WalletDbHarness? wallet;
       ZebraHarness? zebra;
       LightwalletdHarness? lightwalletd;
       try {
@@ -69,7 +55,6 @@ void main() {
             address: kIronwoodProofUnifiedAddress,
           ),
           allowExperimentalOrchardBuild: true,
-          bindings: ffi,
         );
         await zebra.mineAcceptedTransaction(
           await zebra.client.sendRawTransaction(funded.transactionHex),
@@ -80,178 +65,132 @@ void main() {
         lightwalletd = await LightwalletdHarness.start(
           backend: LightwalletdBackend.zebra(rpcPort: zebra.rpcPort),
         );
-        final client = lightwalletd.client;
-        final metadata = deriveNativeAccountMetadata(
-          seedHex: _seedHex,
-          network: ZcashNetwork.regtest,
-          bindings: ffi,
+        await _mineTo(zebra, nu63Activation);
+        wallet = WalletDbHarness(
+          zebra: zebra,
+          lightwalletd: lightwalletd,
+          activation: nu63Activation,
+          birthday: orchardHeight,
+          directory: dir,
         );
-        Future<void> served(int height) => lightwalletd!.waitForSyncHeight(
-          height,
-          readBackendHeight: zebra!.client.getBlockCount,
+        await wallet.open(create: true);
+        final db = wallet.db;
+        final engine = NativeZip318Engine(
+          'regtest',
+          database: db,
+          regtestNu63ActivationHeight: nu63Activation,
         );
-        Future<TreeState> treeAt(int height) async => treeStateFromLightwalletd(
-          await client.getTreeStateAtHeight(height),
+        var tip = await wallet.sync();
+        final note = await wallet.deposit('orchard');
+        expect(note.value, orchardValue);
+        expect(note.witness, isNull);
+        final preview = engine.preview(tip, [note]);
+        expect(preview.plan.transfers.length, greaterThanOrEqualTo(2));
+        final committed = await engine.apply(
+          Zip318Operation.commit,
+          tip: tip,
+          ticket: preview.ticket,
+          seedHex: kMinerSeedHex,
         );
-        await served(orchardHeight);
-        final wallet = ZcashWalletSyncState.atBirthday(
-          network: ZcashAddressNetwork.regtest,
-          cursor: ZcashLightwalletdSyncCursor.fromTreeState(
-            await treeAt(orchardHeight - 1),
-          ),
-          accountFingerprint: _accountFingerprint,
-        );
-        final chainSync = openNativeLightwalletdSync(
-          client: client,
-          wallet: wallet,
-          ufvk: metadata.ufvk,
-          network: ZcashNetwork.regtest,
-          allowExperimentalOrchardNotes: true,
-          bindings: ffi,
-        );
-        Future<void> sync() => chainSync.syncToTip();
-        final source = NativeLightwalletdSpendMaterialSource(
-          client: client,
-          ufvk: metadata.ufvk,
-          network: ZcashNetwork.regtest,
-          bindings: ffi,
-        );
-        await sync();
-        expect(wallet.orchard.notes.single.value, orchardValue);
-        expect(wallet.orchard.notes.single.witness, isNull);
-
-        // The two largest denominations of the note, each with its fee.
-        const fee = zip318TransferFeeZatoshis;
-        final parts = const Zip318Denominations()
-            .decompose(orchardValue - 2 * fee)
-            .parts
-            .take(2)
-            .toList();
-        final rng = Random(318);
-        final session = <Zip318BroadcastSession>[];
-        var unspent = wallet.orchard.notes.single;
-        var startHeight = orchardHeight;
-        final movedHeights = <int>[];
-        for (final part in parts) {
-          final transfer = Zip318Schedule.plan(
-            decomposition: Zip318Decomposition(
-              parts: [part],
-              residualZatoshis: 0,
-              parameters: parameters,
-            ),
-            startHeight: startHeight,
-            canonicalFeeZatoshis: fee,
-            fundingNoteHeight: unspent.height,
-            rng: rng,
-            parameters: parameters,
-          ).transfers.single;
-          expect(
-            transfer.broadcastHeight,
-            greaterThan(
-              const Zip318AnchorSelection().boundaryAtOrAbove(unspent.height),
-            ),
-          );
-          await _mineTo(zebra, transfer.broadcastHeight);
-          final tip = await zebra.client.getBlockCount();
-          await served(tip);
-          await sync();
-
-          final anchors = await Zip318BoundaryAnchors.draw(
-            fundingNoteHeight: unspent.height,
-            observedTipHeight: tip,
-            broadcastHeight: transfer.broadcastHeight,
-            fetch: treeAt,
-            rng: rng,
-            parameters: parameters,
-          );
-          expect(anchors.boundaryHeight % 144, 0);
-          expect(anchors.boundaryHeight, lessThan(tip - tip % 144));
-          final material = await acquireNativeSpendMaterial(
-            wallet: wallet,
-            request: ZcashSpendMaterialRequest.forPool(
-              pool: 'orchard',
-              accountFingerprint: _accountFingerprint,
-              notes: [unspent],
-              anchorHeight: anchors.boundaryHeight,
-            ),
-            source: source,
-            chunkBlocks: 50,
-          );
-          final plan = planNativeZip318Transfer(
-            transfer: transfer,
-            funding: Zip318FundingSelection.select(
-              transfer: transfer,
-              notes: material.notes,
-            ),
-            anchors: anchors,
-            observedTipHeight: tip,
-            recipientAddress: kIronwoodProofUnifiedAddress,
-            ufvk: metadata.ufvk,
-            network: 'regtest',
-            parameters: parameters,
-            bindings: ffi,
-          );
-          expect(plan.orchardAnchorHex, material.anchor);
-          expect(plan.orchardChangeZatoshis, unspent.value - part - fee);
-
-          final built = buildNativeZip318Transfer(
-            network: 'regtest',
-            plan: plan,
-            seedHex: _seedHex,
-            regtestNu63ActivationHeight: nu63Activation,
-            bindings: ffi,
-          );
-          expect(built.feeZatoshis, fee);
-          expect(built.expiryHeight, transfer.expiryHeight);
-          session.add(Zip318BroadcastSession()..claim(plan, chainHeight: tip));
-          final txid = await zebra.client.sendRawTransaction(
-            built.transactionHex,
-          );
-          expect(txid, built.txid);
-          await zebra.mineAcceptedTransaction(txid);
-          final minedHeight = await zebra.client.getBlockCount();
-          movedHeights.add(minedHeight);
-          await served(minedHeight);
-          await sync();
-
-          final made = [
-            for (final note in wallet.orchard.notes)
-              if (note.height == minedHeight) note,
-          ];
-          expect([
-            for (final spend in wallet.orchard.spends) spend.nullifier,
-          ], contains(unspent.nullifier));
-          // The builder may pad the Orchard bundle with an output of no
-          // value to the wallet itself, which the scan then reports.
-          final change = made.singleWhere((note) => note.value > 0);
-          expect(change.value, unspent.value - part - fee);
-          expect(
-            wallet.ironwood.notes.where((note) => note.height == minedHeight),
-            [isA<ZcashScannedNote>().having((n) => n.value, 'value', part)],
-          );
-          unspent = change;
-          startHeight = minedHeight;
-        }
-
-        expect(movedHeights, hasLength(2));
+        await wallet.close();
+        await wallet.open();
+        var state = (await engine.current())!.snapshot;
         expect(
-          wallet.ironwood.notes.fold<int>(0, (sum, note) => sum + note.value),
-          parts.fold<int>(0, (sum, part) => sum + part),
+          (state['state'] as Map)['instance'] ==
+              (committed.snapshot['state'] as Map)['instance'],
+          isTrue,
         );
-        // The wallet's document survives a restart with both pools in it.
-        final reopened = ZcashWalletSyncState.fromJson(
-          (jsonDecode(jsonEncode(wallet.toJson())) as Map)
-              .cast<String, Object?>(),
+
+        var moved = 0;
+        var fees = 0;
+        var transfers = 0;
+        for (var i = 0; transfers < 2 && i < 1200; i++) {
+          Map step(Object? id) => (state['rows'] as List)
+              .cast<Map>()
+              .singleWhere((row) => row['id'] == id);
+          final due = step((state['upcoming'] as Map)['id'])['height'] as int;
+          await _mineTo(zebra, max(tip + 1, due));
+          tip = await wallet.sync();
+          state = (await engine.apply(
+            Zip318Operation.advance,
+            tip: tip,
+            snapshot: state,
+          )).snapshot;
+          if (state['action'] == 'wait') continue;
+          expect(state['action'], 'prove');
+          final proved = await engine.apply(
+            Zip318Operation.prove,
+            tip: tip,
+            snapshot: state,
+          );
+          state = proved.snapshot;
+          expect(state['action'], 'broadcast');
+          final row = step(state['id']);
+          final txid = row['txid'] as String;
+          expect(row['height'] as int, lessThanOrEqualTo(tip));
+          expect(row['expiry'], 2 * 34560);
+          if (row['kind'] == 'transfer') {
+            final anchor = row['anchor'] as int;
+            expect(anchor % 144, 0);
+            expect(anchor, greaterThan(nu63Activation));
+            expect(anchor, lessThan(tip - tip % 144));
+            expect(row['fee'], zip318TransferFeeZatoshis);
+            moved += row['amount'] as int;
+            transfers++;
+          } else {
+            expect(row['fee'], zip318PreparationFeeZatoshis);
+          }
+          fees += row['fee'] as int;
+          state = (await engine.apply(
+            Zip318Operation.broadcast,
+            tip: tip,
+            snapshot: state,
+            txid: txid,
+          )).snapshot;
+          final delivery = {'op': 'delivery', 'txid': txid};
+          final attempt = await db({
+            ...delivery,
+            'action': 'begin',
+            'migration': true,
+            'retry': false,
+          });
+          final response = await zebra.client.sendRawTransaction(
+            attempt['hex'] as String,
+          );
+          expect(response == txid, isTrue);
+          await db({
+            ...delivery,
+            'action': 'accepted',
+            'attempt': attempt['attempt'],
+          });
+          await zebra.mineAcceptedTransaction(txid);
+          tip = await wallet.sync();
+          state = (await engine.apply(
+            Zip318Operation.advance,
+            tip: tip,
+            snapshot: state,
+          )).snapshot;
+          expect(step(row['id'])['state'], 'mined');
+        }
+        expect(transfers, 2);
+        await wallet.close();
+        await wallet.open();
+        final balances = await db({'op': 'balances'});
+        expect((balances['ironwood'] as Map)['total'], moved);
+        expect(
+          (balances['orchard'] as Map)['total'],
+          orchardValue - moved - fees,
         );
-        expect(reopened.ironwood.notes, hasLength(2));
       } finally {
+        await wallet?.close();
+        await dir.delete(recursive: true);
         await lightwalletd?.shutdown();
         await zebra?.shutdown();
       }
     },
     skip: enabled
         ? false
-        : 'needs ZEBRA_INTEGRATION, LIGHTWALLETD_INTEGRATION, ZCASH_FFI_LIB, '
+        : 'needs ZEBRA_INTEGRATION, LIGHTWALLETD_INTEGRATION, '
               'an Ironwood-aware ZEBRA_BIN, and LIGHTWALLETD_BIN or a '
               'digest-pinned LIGHTWALLETD_DOCKER_IMAGE',
     timeout: const Timeout(Duration(minutes: 20)),

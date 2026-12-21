@@ -425,36 +425,6 @@ class _NoteStoreState {
     }
   }
 
-  /// Sets the witness of each note to the one [witnesses] has under the
-  /// note's `tx:output`, and to none when it has none there.
-  void replaceWitnesses(Map<String, String> witnesses) {
-    for (final witness in witnesses.values) {
-      _requireValidOptionalHex(witness, 'witness');
-    }
-    for (final entry in _notes.entries.toList()) {
-      final note = entry.value;
-      final witness = witnesses[entry.key];
-      if (note.witness == witness) continue;
-      _notes[entry.key] = ZcashScannedNote(
-        height: note.height,
-        tx: note.tx,
-        output: note.output,
-        value: note.value,
-        pool: note.pool,
-        nullifier: note.nullifier,
-        commitmentPosition: note.commitmentPosition,
-        isChange: note.isChange,
-        witness: witness,
-        recipient: note.recipient,
-        rseed: note.rseed,
-        rcm: note.rcm,
-        rho: note.rho,
-        noteVersion: note.noteVersion,
-        blockHash: note.blockHash,
-      );
-    }
-  }
-
   void rollbackTo(int height) {
     _notes.removeWhere((_, note) => note.height > height);
     _spends.removeWhere((_, spend) => spend.height > height);
@@ -510,15 +480,6 @@ class IronwoodNoteStore {
 
   IronwoodNoteSet get noteSet =>
       IronwoodNoteSet.fromScan(notes: _state.notes, spends: _state.spends);
-
-  /// Replaces the witnesses of this store's notes with [witnesses], by
-  /// `tx:output`. A note that has none there is left without one.
-  ///
-  /// A sync that asks for no witnesses leaves the ones here as they are, so
-  /// a wallet that keeps them advances them itself and replaces them all at
-  /// once: they are then rooted at one tree.
-  void replaceWitnesses(Map<String, String> witnesses) =>
-      _state.replaceWitnesses(witnesses);
 }
 
 class SaplingNoteStore {

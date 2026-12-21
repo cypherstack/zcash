@@ -54,6 +54,33 @@ ZcashScanResult _scan(
 );
 
 void main() {
+  test(
+    'wallet history preserves known fees, crossing value and unknown classification',
+    () {
+      final history = ZcashTransactionHistory.fromWallet([
+        {
+          'height': 42,
+          'time': 123,
+          'tx': 'ab' * 32,
+          'block_hash': 'cd' * 32,
+          'spent': 1010000,
+          'received': 1000000,
+          'fee': 10000,
+          'pools': ['orchard', 'ironwood'],
+          'zip318_kind': 0,
+          'pool_crossing_value': 1000000,
+          'ironwood_received': 1000000,
+        },
+      ]);
+      final entry = history.entries.single;
+      expect(entry.zip318Kind, 0);
+      expect(entry.poolCrossingValue, 1000000);
+      expect(entry.feeZatoshis, 10000);
+      expect(entry.timestamp, 123);
+      expect(entry.netZatoshis, -10000);
+    },
+  );
+
   test('a note paid to the wallet is an incoming entry', () {
     final ironwood = IronwoodNoteStore()
       ..apply(

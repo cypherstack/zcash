@@ -15,6 +15,9 @@ class ZcashHistoryEntry {
     this.blockHash,
     this.timestamp,
     this.feeZatoshis,
+    this.zip318Kind,
+    this.poolCrossingValue,
+    this.ironwoodReceived,
   });
 
   final String protocolTxid;
@@ -35,6 +38,11 @@ class ZcashHistoryEntry {
 
   final int? feeZatoshis;
 
+  /// The upstream classification code. Zero means insufficient evidence.
+  final int? zip318Kind;
+  final int? poolCrossingValue;
+  final int? ironwoodReceived;
+
   int get netZatoshis => receivedZatoshis - spentZatoshis;
 
   bool get isOutgoing => spentZatoshis > 0 || unvaluedSpends > 0;
@@ -43,6 +51,29 @@ class ZcashHistoryEntry {
 /// The wallet's shielded transaction history, newest first.
 class ZcashTransactionHistory {
   ZcashTransactionHistory._(this.entries);
+
+  /// Mined, account-scoped rows in WalletDb page order.
+  factory ZcashTransactionHistory.fromWallet(
+    Iterable<Map<String, Object?>> rows,
+  ) => ZcashTransactionHistory._(
+    List.unmodifiable([
+      for (final row in rows)
+        ZcashHistoryEntry(
+          protocolTxid: row['tx'] as String,
+          height: row['height'] as int,
+          receivedZatoshis: row['received'] as int,
+          spentZatoshis: row['spent'] as int,
+          pools: Set.unmodifiable((row['pools'] as List).cast<String>()),
+          unvaluedSpends: 0,
+          blockHash: row['block_hash'] as String,
+          timestamp: row['time'] as int,
+          feeZatoshis: row['fee'] as int?,
+          zip318Kind: row['zip318_kind'] as int,
+          poolCrossingValue: row['pool_crossing_value'] as int?,
+          ironwoodReceived: row['ironwood_received'] as int,
+        ),
+    ]),
+  );
 
   factory ZcashTransactionHistory.fromStores({
     SaplingNoteStore? sapling,

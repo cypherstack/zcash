@@ -88,7 +88,6 @@ class IronwoodPaymentBroadcastReceipt {
   bool isConfirmedBy(ZcashScanResult scan) => confirmationIn(scan) != null;
 }
 
-/// ZIP 318 migration transfers are limited by [Zip318BroadcastSession].
 Future<IronwoodBroadcastReceipt> broadcastIronwoodSend({
   required IronwoodPreparedSend send,
   required Future<String> Function(String transactionHex) submit,

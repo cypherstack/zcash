@@ -66,44 +66,6 @@ void main() {
       expect(result.vin, 0);
     });
 
-    test('reports a canonical Orchard -> Ironwood migration', () {
-      // ZIP 318 canonical shape: 1 Orchard spend (2 actions), 1 Ironwood.
-      final result = IronwoodBuildResult.fromJson(
-        validJson()
-          ..['orchard'] = {'spends': 1, 'actions': 2, 'change_outputs': 0}
-          ..['ironwood'] = {'actions': 1, 'outputs': 1}
-          ..['zip318_canonical'] = true
-          ..['transparent'] = {'vin': 0, 'vout': 0}
-          ..['transparent_input_zatoshis'] = 0
-          ..['orchard_input_zatoshis'] = 1000000
-          ..['total_input_zatoshis'] = 1000000
-          ..['ironwood_output_zatoshis'] = 985000,
-      );
-      expect(result.spendsOrchard, isTrue);
-      expect(result.spendsSapling, isFalse);
-      expect(result.zip318Canonical, isTrue);
-      expect(result.orchardSpends, 1);
-      expect(result.orchardActions, 2);
-      expect(result.ironwoodActions, 1);
-      expect(result.orchardInputZatoshis, 1000000);
-      expect(result.keptOrchardChange, isFalse);
-    });
-
-    test('keeps Orchard change invisible in the action count', () {
-      final result = IronwoodBuildResult.fromJson(
-        validJson()
-          ..['orchard'] = {'spends': 1, 'actions': 2, 'change_outputs': 1}
-          ..['ironwood'] = {'actions': 1, 'outputs': 1}
-          ..['zip318_canonical'] = true
-          ..['orchard_input_zatoshis'] = 1000000
-          ..['orchard_change_zatoshis'] = 300000,
-      );
-      expect(result.orchardActions, 2);
-      expect(result.orchardChangeOutputs, 1);
-      expect(result.keptOrchardChange, isTrue);
-      expect(result.orchardChangeZatoshis, 300000);
-    });
-
     test('reports an ordinary Ironwood -> Ironwood payment', () {
       final result = IronwoodBuildResult.fromJson(
         validJson()
@@ -126,8 +88,6 @@ void main() {
       expect(result.ironwoodInputZatoshis, 1000000);
       expect(result.ironwoodChangeZatoshis, 250000);
       expect(result.keptIronwoodChange, isTrue);
-      expect(result.zip318Canonical, isFalse);
-      expect(result.spendsOrchard, isFalse);
       expect(result.spendsSapling, isFalse);
       expect(result.ironwoodActions, 2);
     });
@@ -138,14 +98,6 @@ void main() {
       expect(result.ironwoodSpends, 0);
       expect(result.ironwoodInputZatoshis, 0);
       expect(result.keptIronwoodChange, isFalse);
-    });
-
-    test('treats a Path C result with no Orchard section as no spends', () {
-      final result = IronwoodBuildResult.fromJson(validJson());
-      expect(result.orchardSpends, 0);
-      expect(result.orchardActions, 0);
-      expect(result.spendsOrchard, isFalse);
-      expect(result.zip318Canonical, isFalse);
     });
 
     test('treats a Path C result with no Sapling section as no spends', () {
@@ -363,7 +315,6 @@ void main() {
       'non_ironwood_output_zatoshis': 0,
       'max_ironwood_output_zatoshis': maxOutput,
       'ironwood_spends': 0,
-      'orchard_spends': 0,
       'sapling_spends': 0,
       'transparent_inputs': 1,
     };

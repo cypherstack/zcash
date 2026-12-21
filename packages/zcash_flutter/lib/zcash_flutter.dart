@@ -14,7 +14,6 @@ export 'src/ffi/orchard_build_request.dart';
 export 'src/ffi/mining_utils.dart';
 export 'src/ffi/sapling_build_request.dart';
 export 'src/ffi/sapling_send.dart';
-export 'src/ffi/spend_material.dart';
 export 'src/ffi/shielding_send.dart';
 export 'src/ffi/transparent_build_request.dart';
 export 'src/ffi/wallet_db.dart';
