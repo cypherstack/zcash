@@ -165,6 +165,14 @@ ShieldingPreparedSend prepareNativeShieldingSend({
       ),
   ];
 
+  IronwoodBuildOutput ironwoodOutput([int? value]) => toInternalAddress
+      ? IronwoodBuildOutput.internal(valueZatoshis: value, memoHex: memoHex)
+      : IronwoodBuildOutput(
+          address: toAddress,
+          valueZatoshis: value,
+          memoHex: memoHex,
+        );
+
   int feeForCoins(List<TrackedTransparentCoin> chosen) {
     final inputs = inputsFor(chosen);
     switch (destination) {
@@ -175,9 +183,7 @@ ShieldingPreparedSend prepareNativeShieldingSend({
           regtestNu63ActivationHeight: regtestNu63ActivationHeight,
           anchor: ironwoodAnchor!,
           inputs: inputs,
-          ironwoodOutput: toInternalAddress
-              ? IronwoodBuildOutput.internal(memoHex: memoHex)
-              : IronwoodBuildOutput(address: toAddress, memoHex: memoHex),
+          ironwoodOutput: ironwoodOutput(),
           seedHex: seedHex,
           account: account,
           now: now,
@@ -223,16 +229,7 @@ ShieldingPreparedSend prepareNativeShieldingSend({
         regtestNu63ActivationHeight: regtestNu63ActivationHeight,
         anchor: ironwoodAnchor!,
         inputs: inputs,
-        ironwoodOutput: toInternalAddress
-            ? IronwoodBuildOutput.internal(
-                valueZatoshis: selection.amountZatoshis,
-                memoHex: memoHex,
-              )
-            : IronwoodBuildOutput(
-                address: toAddress,
-                valueZatoshis: selection.amountZatoshis,
-                memoHex: memoHex,
-              ),
+        ironwoodOutput: ironwoodOutput(amountZatoshis),
         outputs: [
           if (selection.changeZatoshis > 0)
             TransparentBuildOutput(
@@ -240,7 +237,7 @@ ShieldingPreparedSend prepareNativeShieldingSend({
               valueZatoshis: selection.changeZatoshis,
             ),
         ],
-        feeZatoshis: selection.feeZatoshis,
+        feeZatoshis: amountZatoshis == null ? null : selection.feeZatoshis,
         seedHex: seedHex,
         account: account,
         now: now,

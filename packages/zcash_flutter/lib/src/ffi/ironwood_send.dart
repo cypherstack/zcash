@@ -123,6 +123,10 @@ class _NativeIronwoodPaymentBackend implements IronwoodPaymentBackend {
 /// [output] gives its amount and memo and the checks of the build only: a
 /// move of the wallet's own funds, whose destination ZIP 318 asks to be that
 /// address.
+///
+/// With [sweep], [scan] must contain exactly the notes selected for a move
+/// to the internal address. The builder sends their full value less its
+/// ZIP 317 fee. The result must match [output] without any Sapling change.
 SaplingPreparedPayment prepareNativeSaplingPayment({
   required ZcashScanResult scan,
   required ProposalOutput output,
@@ -141,7 +145,11 @@ SaplingPreparedPayment prepareNativeSaplingPayment({
   ZcashFfiBindings? bindings,
   IronwoodPaymentBackend? backend,
   bool toInternalAddress = false,
+  bool sweep = false,
 }) {
+  if (sweep && !toInternalAddress) {
+    throw ArgumentError('a Sapling sweep requires the internal address');
+  }
   if (backend == null && !allowExperimentalIronwoodBuild) {
     throw StateError(
       'prepareNativeSaplingPayment is native-backed; set '
@@ -189,7 +197,8 @@ SaplingPreparedPayment prepareNativeSaplingPayment({
       'the scan reports no Sapling anchor',
     );
   }
-  final ironwoodAnchor = scan.ironwoodAnchor;
+  final ironwoodAnchor =
+      scan.ironwoodAnchor ?? (sweep ? orchardFamilyEmptyTreeRootHex : null);
   if (ironwoodAnchor == null) {
     throw IronwoodSendException(
       IronwoodSendRefusal.noIronwoodAnchor,
@@ -233,7 +242,7 @@ SaplingPreparedPayment prepareNativeSaplingPayment({
           ],
     ironwoodOutput: toInternalAddress
         ? IronwoodBuildOutput.internal(
-            valueZatoshis: output.amountZatoshis,
+            valueZatoshis: sweep ? null : output.amountZatoshis,
             memoHex: _memoHex(output.memo),
           )
         : IronwoodBuildOutput(
@@ -245,6 +254,9 @@ SaplingPreparedPayment prepareNativeSaplingPayment({
   );
 
   int quoteFor(List<ZcashScannedNote> notes) {
+    // The approved sweep amount fixes the fee for the whole set. Check
+    // the builder's quote for that set once, after checking reservations.
+    if (sweep) return scan.totalValue - output.amountZatoshis;
     final withChange = native
         .quote(requestFor(notes, changeZatoshis: 1))
         .feeZatoshis;
@@ -269,6 +281,14 @@ SaplingPreparedPayment prepareNativeSaplingPayment({
     maxNotes: maxNotes,
     feeForSpends: quoteFor,
   );
+  if (sweep &&
+      (plan.spentNullifiers.length != scan.notes.length ||
+          plan.changeZatoshis != 0)) {
+    throw SaplingSendException(
+      SaplingSendRefusal.planBuildMismatch,
+      'a sweep must spend every selected Sapling note without change',
+    );
+  }
   final buildRequest = requestFor(
     plan.notes,
     changeZatoshis: plan.changeZatoshis > 0 ? plan.changeZatoshis : null,

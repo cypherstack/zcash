@@ -12,6 +12,7 @@ const _anchor =
 class _Backend implements IronwoodPaymentBackend {
   final List<IronwoodPaymentNativeRequest> quotes = [];
   final List<IronwoodPaymentNativeRequest> builds = [];
+  int buildFee = 10000;
 
   @override
   IronwoodFeeQuote quote(IronwoodPaymentNativeRequest request) {
@@ -81,7 +82,7 @@ class _Backend implements IronwoodPaymentBackend {
       txid: 'ee' * 32,
       version: 'v6',
       expiryHeight: request.expiryHeight!,
-      feeZatoshis: 10000,
+      feeZatoshis: buildFee,
       feeRule: 'zip317',
       proofValidity: 'real',
       ironwoodAnchor: request.anchorHex,
@@ -113,7 +114,9 @@ class _Backend implements IronwoodPaymentBackend {
       ironwoodChangeZatoshis: request.ironwoodChangeZatoshis ?? 0,
       nonIronwoodOutputZatoshis: nonIronwood,
       ironwoodOutputZatoshis:
-          request.ironwoodOutput.valueZatoshis! + additionalIronwood,
+          (request.ironwoodOutput.valueZatoshis ??
+              input - nonIronwood - additionalIronwood - buildFee) +
+          additionalIronwood,
       rng: 'system',
     );
   }
@@ -307,18 +310,26 @@ void main() {
 
       // A move of the wallet's own funds pays the internal address, quoted and
       // built alike, with the amount the resolved output gives.
-      final moveBackend = _Backend();
-      prepareNativeSaplingPayment(
+      SaplingPreparedPayment move(
+        _Backend native, {
+        int amount = 90000,
+        bool sweep = true,
+        SaplingNoteReservations? reservations,
+      }) => prepareNativeSaplingPayment(
         scan: _saplingScan(),
-        output: routedFor(90000),
+        output: routedFor(amount),
         saplingChangeAddress: 'zregtest-wallet-change',
         targetHeight: 301,
         expiryHeight: 340,
         network: ZcashNetwork.regtest,
         provingParameters: parameters,
-        backend: moveBackend,
+        backend: native,
+        reservations: reservations,
         toInternalAddress: true,
+        sweep: sweep,
       );
+      final moveBackend = _Backend();
+      move(moveBackend, sweep: false);
       expect(moveBackend.quotes, isNotEmpty);
       for (final request in [...moveBackend.quotes, ...moveBackend.builds]) {
         expect(request.ironwoodOutput.isInternal, isTrue);
@@ -326,6 +337,27 @@ void main() {
       }
       expect(moveBackend.builds.single.ironwoodOutput.valueZatoshis, 90000);
       expect(sweepBackend.builds.single.ironwoodOutput.isInternal, isFalse);
+
+      final exact = _Backend();
+      final moved = move(exact);
+      for (final request in [exact.quotes.single, exact.builds.single]) {
+        expect(request.saplingSpends.single.valueZatoshis, 100000);
+        expect(request.ironwoodOutput.valueZatoshis, isNull);
+        expect(request.ironwoodOutput.isInternal, isTrue);
+      }
+      expect(moved.transaction.ironwoodOutputZatoshis, 90000);
+      expect(moved.plan.changeZatoshis, 0);
+      final mismatch = throwsA(
+        isA<SaplingSendException>().having(
+          (error) => error.refusal,
+          'refusal',
+          SaplingSendRefusal.planBuildMismatch,
+        ),
+      );
+      final repriced = _Backend();
+      expect(() => move(repriced, amount: 89999), mismatch);
+      expect(repriced.builds, isEmpty);
+      expect(() => move(_Backend()..buildFee = 10001), mismatch);
 
       final prepared = prepareNativeSaplingPayment(
         scan: _saplingScan(),
@@ -369,6 +401,16 @@ void main() {
             .cast<String, Object?>(),
       );
       expect(restoredPending.reservedSaplingNullifiersAt(301), {'ee' * 32});
+      final reserved = _Backend();
+      final inFlight = throwsA(
+        isA<SaplingSendException>().having(
+          (error) => error.refusal,
+          'refusal',
+          SaplingSendRefusal.notesInFlight,
+        ),
+      );
+      expect(() => move(reserved, reservations: restoredPending), inFlight);
+      expect(reserved.builds, isEmpty);
       expect(
         restoredPending.requireBroadcastableSaplingPayment(prepared),
         isA<IronwoodPendingSendRecord>(),
@@ -386,13 +428,7 @@ void main() {
           reservations: restoredPending,
           backend: _Backend(),
         ),
-        throwsA(
-          isA<SaplingSendException>().having(
-            (error) => error.refusal,
-            'refusal',
-            SaplingSendRefusal.notesInFlight,
-          ),
-        ),
+        inFlight,
       );
     },
   );
