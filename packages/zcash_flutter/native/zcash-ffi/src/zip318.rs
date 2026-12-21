@@ -1,7 +1,7 @@
 //! Plan ZIP 318 with the reference engine. Signing and proving require
 //! the active wallet and its stored migration.
 
-mod fees;
+pub(crate) mod fees;
 mod lifecycle;
 #[cfg(test)]
 mod prover;

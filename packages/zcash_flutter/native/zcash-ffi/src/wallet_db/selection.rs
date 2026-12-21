@@ -3,92 +3,102 @@
 use super::{ResultOf, Unavailable, WalletNetwork};
 use crate::prover_shims::BuildRng;
 use rusqlite::Connection;
-use std::collections::HashSet;
+use std::{borrow::Borrow, collections::HashSet};
+#[cfg(test)]
+use zcash_client_backend::data_api::WalletRead;
 use zcash_client_backend::data_api::{
-    ll::TxMeta,
     wallet::{
         input_selection::{LockFilter, LockedInputPolicy},
         ConfirmationsPolicy, SpendPurpose, TargetHeight,
     },
-    CoinbaseFilter, InputSource, WalletRead,
+    CoinbaseFilter, InputSource,
 };
-use zcash_client_sqlite::{util::SystemClock, AccountUuid, WalletDb};
-use zcash_primitives::transaction::Transaction;
-use zcash_protocol::{consensus::BlockHeight, ShieldedPool};
+use zcash_client_backend::wallet::{Note, ReceivedNote, WalletTransparentOutput};
+use zcash_client_sqlite::{util::SystemClock, AccountUuid, ReceivedNoteId, WalletDb};
+#[cfg(test)]
+use zcash_protocol::consensus::BlockHeight;
+use zcash_protocol::ShieldedPool;
+use zcash_transparent::bundle::OutPoint;
 
-pub(crate) fn verify_selection(
-    conn: &mut Connection,
-    params: WalletNetwork,
+// WalletDb filters by address. Intersect its eligible set with the exact
+// outpoints so that two coins at one receiver remain independently selectable.
+pub(crate) fn selected_coins(
+    db: &WalletDb<impl Borrow<Connection>, WalletNetwork, SystemClock, BuildRng>,
     account: AccountUuid,
-    tx: &Transaction,
-    height: BlockHeight,
-    expected: &[String],
-) -> ResultOf<()> {
-    let db = WalletDb::from_connection(&*conn, params, SystemClock, BuildRng::os());
-    let tip = db.block_fully_scanned()?.ok_or(Unavailable)?.block_height();
-    if db.chain_height()? != Some(tip) || height != tip + 1 {
-        return Err(Unavailable);
-    }
-    let target = TargetHeight::from(height);
-    let filter = LockFilter::Policy(&LockedInputPolicy::Exclude);
-    let inputs: Vec<_> = tx.transparent_spends().collect();
-    if !inputs.is_empty() {
-        let mut addresses = HashSet::new();
-        for input in &inputs {
-            let coin = db
-                .get_unspent_transparent_output(input, target)?
-                .ok_or(Unavailable)?;
-            if coin.recipient_account() != Some(&account) || coin.mined_height().is_none() {
-                return Err(Unavailable);
-            }
-            addresses.insert(coin.recipient());
+    target: TargetHeight,
+    inputs: &[OutPoint],
+) -> ResultOf<Vec<WalletTransparentOutput<()>>> {
+    let mut addresses = HashSet::new();
+    let mut coins = Vec::new();
+    for input in inputs {
+        let coin = db
+            .get_unspent_transparent_output(input, target)?
+            .ok_or(Unavailable)?;
+        if coin.recipient_account() != Some(&account)
+            || coin.mined_height().is_none()
+            || coin.recipient().legacy().is_none()
+        {
+            return Err(Unavailable);
         }
-        let mut eligible: HashSet<_> = db
-            .get_spendable_transparent_outputs_for_addresses(
-                &addresses.into_iter().collect::<Vec<_>>(),
-                target,
-                ConfirmationsPolicy::MIN,
-                SpendPurpose::Shielding,
-                CoinbaseFilter::AllTransparentOutputs,
-                filter,
-            )?
-            .into_iter()
-            .map(|o| o.outpoint().clone())
-            .collect();
-        for input in &inputs {
-            if !eligible.remove(*input) {
-                return Err(Unavailable);
-            }
-        }
+        addresses.insert(coin.recipient());
+        coins.push(
+            WalletTransparentOutput::from_parts(
+                input.clone(),
+                coin.txout().clone(),
+                coin.mined_height(),
+                Some(()),
+                coin.recipient_key_scope(),
+                None,
+            )
+            .ok_or(Unavailable)?,
+        );
     }
+    let mut eligible: HashSet<_> = db
+        .get_spendable_transparent_outputs_for_addresses(
+            &addresses.into_iter().collect::<Vec<_>>(),
+            target,
+            ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
+            CoinbaseFilter::AllTransparentOutputs,
+            LockFilter::Policy(&LockedInputPolicy::Exclude),
+        )?
+        .into_iter()
+        .map(|o| o.outpoint().clone())
+        .collect();
+    if inputs.iter().all(|input| eligible.remove(input)) {
+        Ok(coins)
+    } else {
+        Err(Unavailable)
+    }
+}
 
-    let approved: HashSet<_> = expected
-        .iter()
-        .map(|s| {
-            let mut bytes = [0u8; 32];
-            hex::decode_to_slice(s, &mut bytes).map_err(|_| Unavailable)?;
-            Ok(bytes)
-        })
-        .collect::<ResultOf<_>>()?;
-    if approved.len() != expected.len() || approved.is_empty() && inputs.is_empty() {
+// Unknown nullifiers are allowed only when checking padding in a signed
+// bundle. Callers selecting inputs require a matching note for every entry.
+pub(crate) fn selected_note(
+    db: &WalletDb<impl Borrow<Connection>, WalletNetwork, SystemClock, BuildRng>,
+    account: AccountUuid,
+    target: TargetHeight,
+    pool: ShieldedPool,
+    nf: [u8; 32],
+) -> ResultOf<Option<ReceivedNote<ReceivedNoteId, Note>>> {
+    let Some((owner, id)) = db.note_id_for_nullifier(pool, nf)? else {
+        return Ok(None);
+    };
+    let note = db
+        .get_spendable_note(
+            id.txid(),
+            pool,
+            id.output_index().into(),
+            target,
+            LockFilter::Policy(&LockedInputPolicy::Exclude),
+        )?
+        .ok_or(Unavailable)?;
+    if account != owner
+        || note.mined_height().ok_or(Unavailable)? > super::confirmations().anchor_height(target)
+    {
         return Err(Unavailable);
     }
-    let sapling = tx
-        .sapling_spent_note_nullifiers()
-        .map(|nf| (ShieldedPool::Sapling, nf.0));
-    let orchard = tx
-        .orchard_spent_note_nullifiers()
-        .map(|nf| (ShieldedPool::Orchard, nf.to_bytes()));
-    let ironwood = tx
-        .ironwood_spent_note_nullifiers()
-        .map(|nf| (ShieldedPool::Ironwood, nf.to_bytes()));
-    verify_notes(
-        &db,
-        account,
-        target,
-        sapling.chain(orchard).chain(ironwood),
-        approved,
-    )
+    Ok(Some(note))
 }
 
 pub(crate) fn verify_notes(
@@ -99,27 +109,7 @@ pub(crate) fn verify_notes(
     mut approved: HashSet<[u8; 32]>,
 ) -> ResultOf<()> {
     for (pool, nf) in nullifiers {
-        let Some((owner, id)) = db.note_id_for_nullifier(pool, nf)? else {
-            // A dummy nullifier has no corresponding note. Any missing
-            // reviewed input still fails the exact-set check below.
-            continue;
-        };
-        if account != owner || !approved.remove(&nf) {
-            return Err(Unavailable);
-        }
-        // Stack builds at the last scanned block minus three. The target
-        // is the block after the tip, so the minimum depth is four.
-        let anchor = u32::from(target).checked_sub(1 + 3).ok_or(Unavailable)?;
-        let note = db
-            .get_spendable_note(
-                id.txid(),
-                pool,
-                id.output_index().into(),
-                target,
-                LockFilter::Policy(&LockedInputPolicy::Exclude),
-            )?
-            .ok_or(Unavailable)?;
-        if u32::from(note.mined_height().ok_or(Unavailable)?) > anchor {
+        if selected_note(db, account, target, pool, nf)?.is_some() && !approved.remove(&nf) {
             return Err(Unavailable);
         }
     }

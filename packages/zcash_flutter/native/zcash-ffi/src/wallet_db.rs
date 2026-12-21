@@ -1,6 +1,6 @@
 //! A native handle owns one encrypted wallet and its exclusive writer lease.
 //! Closing the handle revokes access and waits for any active call to finish.
-mod selection;
+pub(crate) mod selection;
 mod views;
 use crate::wallet_recovery::{Delivery, Recovery};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -8,7 +8,7 @@ use prost::Message;
 use rand_core::TryRng;
 use rusqlite::{ffi, Connection, OpenFlags};
 use schemerz_rusqlite::RusqliteMigration;
-pub(crate) use selection::{verify_notes, verify_selection};
+pub(crate) use selection::verify_notes;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -260,6 +260,7 @@ struct Wallet {
     params: WalletNetwork,
     account: Option<AccountUuid>,
     delivery: Option<Delivery>,
+    prepared: Option<crate::wallet_delivery::Prepared>,
     // Drop this last, after SQLite closes the database and any hot journal.
     _lease: fs::File,
 }
@@ -280,6 +281,21 @@ pub(crate) fn with_wallet<T>(
     handle: &str,
     f: impl FnOnce(&mut Connection, WalletNetwork, AccountUuid, &mut Option<Delivery>) -> ResultOf<T>,
 ) -> ResultOf<T> {
+    with_payment(handle, |conn, params, account, delivery, _| {
+        f(conn, params, account, delivery)
+    })
+}
+
+pub(crate) fn with_payment<T>(
+    handle: &str,
+    f: impl FnOnce(
+        &mut Connection,
+        WalletNetwork,
+        AccountUuid,
+        &mut Option<Delivery>,
+        &mut Option<crate::wallet_delivery::Prepared>,
+    ) -> ResultOf<T>,
+) -> ResultOf<T> {
     let session = session(handle)?;
     let mut guard = session.lock().map_err(|_| Unavailable)?;
     let wallet = guard.as_mut().ok_or(Unavailable)?;
@@ -289,6 +305,7 @@ pub(crate) fn with_wallet<T>(
         wallet.params,
         wallet.account.ok_or(Unavailable)?,
         &mut wallet.delivery,
+        &mut wallet.prepared,
     )
 }
 
@@ -360,6 +377,7 @@ impl Wallet {
             params: WalletNetwork { kind, activation },
             account: None,
             delivery: None,
+            prepared: None,
             _lease: lease,
         };
         if create {

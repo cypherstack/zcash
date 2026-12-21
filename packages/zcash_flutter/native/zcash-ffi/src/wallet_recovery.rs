@@ -6,9 +6,11 @@ pub const WALLET_RECOVERY_SCHEMA: &str = "
         step INTEGER,
         txid BLOB PRIMARY KEY NOT NULL CHECK(length(txid) = 32),
         raw BLOB,
+        auth BLOB CHECK(length(auth) = 32),
         attempt BLOB UNIQUE CHECK(length(attempt) = 32),
         status TEXT NOT NULL DEFAULT 'unknown' CHECK(status IN ('unknown','accepted','refused')),
         CHECK((status='refused') = (raw IS NULL)),
+        CHECK((status='refused') = (auth IS NULL)),
         CHECK((status='refused') = (attempt IS NULL)),
         CHECK((migration IS NULL) = (step IS NULL))
     );
@@ -24,8 +26,10 @@ pub const WALLET_RECOVERY_SCHEMA: &str = "
 use crate::prover_shims::BuildRng;
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
-use zcash_client_backend::data_api::locking::LockOwner;
-use zcash_client_backend::data_api::{Account, SentTransaction, WalletRead, WalletWrite};
+use zcash_client_backend::data_api::{
+    locking::LockOwner, wallet::extract_and_store_transaction_from_pczt,
+};
+use zcash_client_backend::data_api::{Account, WalletRead};
 use zcash_client_sqlite::{
     error::SqliteClientError,
     pool_migration::{
@@ -33,7 +37,7 @@ use zcash_client_sqlite::{
         MigrationUuid,
     },
     util::SystemClock,
-    AccountUuid, WalletDb,
+    AccountUuid, ReceivedNoteId, WalletDb,
 };
 use zcash_pool_migration::{
     engine::{
@@ -330,13 +334,13 @@ impl<'a, P: Parameters + Copy> Recovery<'a, P> {
             ) {
                 return Err(RecoveryError::NotReady);
             }
-            return self.replay(approved, key, None);
+            return self.replay(approved, key);
         }
         if !matches!(step.step(), AdvanceStep::Broadcast { id: due } if *due == id) {
             return Err(RecoveryError::NotReady);
         }
         if replay {
-            return self.replay(approved, key, None);
+            return self.replay(approved, key);
         }
         let mut delivery = Delivery::new(self.account, approved, key);
         self.store()?
@@ -415,29 +419,46 @@ impl<'a, P: Parameters + Copy> Recovery<'a, P> {
             })
     }
 
-    pub fn retry(&mut self, approved: TxId, expected: &[u8]) -> Result<Delivery> {
-        self.replay(approved, None, Some(expected))
+    pub(crate) fn retry_payment(&mut self, approved: TxId) -> Result<Delivery> {
+        self.replay(approved, None)
     }
 
-    /// Record an authorized ordinary send, including its change and spend
-    /// links. The caller derives this proposal from reviewed wallet inputs.
-    pub fn send(&mut self, sent: &SentTransaction<'_, AccountUuid>) -> Result<Delivery> {
+    /// The extraction call owns the spend write. Capture the live refusal
+    /// evidence first, then read the exact authorization it stored in this
+    /// transaction. A second extraction could randomize binding signatures.
+    pub(crate) fn extract_payment(
+        &mut self,
+        approved: TxId,
+        signed: pczt::Pczt,
+        sapling: Option<(
+            sapling::circuit::SpendVerifyingKey,
+            sapling::circuit::OutputVerifyingKey,
+        )>,
+    ) -> Result<Delivery> {
         let target = self.target()?;
-        let tx = sent.tx();
-        if *sent.funding_account() != self.account {
-            return Err(RecoveryError::NotReady);
-        }
-        if BlockHeight::from(sent.target_height()) != target
-            || tx.expiry_height() < target
-            || tx.consensus_branch_id() != BranchId::for_height(&self.params, target)
-        {
-            return Err(RecoveryError::NotReady);
-        }
-        let mut delivery = Delivery::new(self.account, tx.txid(), None);
+        let branch = BranchId::for_height(&self.params, target);
+        let mut delivery = Delivery::new(self.account, approved, None);
         delivery.initial = Some(self.db().transactionally_with_extension(
             |db, ext| -> Result<_> {
-                let initial = delivery.record(ext, tx)?;
-                db.store_transactions_to_be_sent(std::slice::from_ref(sent))?;
+                let initial = ext.initial_send(approved)?;
+                let id = extract_and_store_transaction_from_pczt::<_, ReceivedNoteId>(
+                    db,
+                    &SystemClock,
+                    &mut BuildRng::os(),
+                    signed,
+                    sapling.as_ref().map(|(s, o)| (s, o)),
+                    None,
+                )
+                .map_err(|_| RecoveryError::Proving)?;
+                let tx = db.get_transaction(id)?.ok_or(RecoveryError::Storage)?;
+                if id != approved
+                    || tx.txid() != approved
+                    || tx.expiry_height() < target
+                    || tx.consensus_branch_id() != branch
+                {
+                    return Err(RecoveryError::NotReady);
+                }
+                delivery.store(ext, &tx)?;
                 Ok(initial)
             },
         )?);
@@ -445,12 +466,7 @@ impl<'a, P: Parameters + Copy> Recovery<'a, P> {
         Ok(delivery)
     }
 
-    fn replay(
-        &mut self,
-        approved: TxId,
-        step: Option<(Uuid, u32)>,
-        expected: Option<&[u8]>,
-    ) -> Result<Delivery> {
+    fn replay(&mut self, approved: TxId, step: Option<(Uuid, u32)>) -> Result<Delivery> {
         let target = self.target()?;
         if self.db().get_tx_height(approved)?.is_some() {
             return Err(RecoveryError::NotReady);
@@ -477,22 +493,34 @@ impl<'a, P: Parameters + Copy> Recovery<'a, P> {
         // An implicit UPDATE RETURNING can yield a row before its commit
         // fails. Let the explicit transaction finish before returning bytes.
         let account = self.account.expose_uuid();
-        delivery.raw = self.db().transactionally_with_extension(|_, ext| {
-            ext.query_row(
-                "UPDATE ext_wallet_delivery SET attempt=?1
+        delivery.raw = self
+            .db()
+            .transactionally_with_extension(|_, ext| -> Result<_> {
+                let (raw, auth): (Vec<u8>, [u8; 32]) = ext.query_row(
+                    "UPDATE ext_wallet_delivery SET attempt=?1
                  WHERE account=?2 AND txid=?3 AND migration IS ?4 AND step IS ?5
-                 AND status<>'refused' AND (?6 IS NULL OR raw=?6) RETURNING raw",
-                (
-                    &delivery.attempt,
-                    account,
-                    approved.as_ref(),
-                    migration,
-                    id,
-                    expected,
-                ),
-                |r| r.get(0),
-            )
-        })?;
+                 AND status<>'refused' RETURNING raw, auth",
+                    (&delivery.attempt, account, approved.as_ref(), migration, id),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                // A chain observation can replace the wallet's transaction with
+                // another authorization of the same effects. Verify our saved
+                // encoding against its own original authorizing-data commitment.
+                let mut bytes = raw.as_slice();
+                let original = Transaction::read(&mut bytes, tx.consensus_branch_id())
+                    .map_err(|_| RecoveryError::Unresolved)?;
+                if !bytes.is_empty()
+                    || original.txid() != approved
+                    || original
+                        .auth_commitment(&())
+                        .map_err(|_| RecoveryError::Unresolved)?
+                        .as_bytes()
+                        != auth
+                {
+                    return Err(RecoveryError::Unresolved);
+                }
+                Ok(raw)
+            })?;
         Ok(delivery)
     }
 
@@ -536,7 +564,7 @@ impl<'a, P: Parameters + Copy> Recovery<'a, P> {
                     reservation,
                 )?;
                 if ext.execute(
-                    "UPDATE ext_wallet_delivery SET status='refused', raw=NULL, attempt=NULL
+                    "UPDATE ext_wallet_delivery SET status='refused', raw=NULL, auth=NULL, attempt=NULL
                      WHERE account=? AND txid=? AND migration IS ? AND step IS ?
                      AND attempt=? AND raw=? AND status='unknown'",
                     (
@@ -663,6 +691,15 @@ impl Delivery {
         tx: &Transaction,
     ) -> rusqlite::Result<zcash_client_sqlite::InitialSend> {
         let initial = ext.initial_send(self.txid)?;
+        self.store(ext, tx)?;
+        Ok(initial)
+    }
+
+    fn store(
+        &mut self,
+        ext: &zcash_client_sqlite::ExtensionTransaction,
+        tx: &Transaction,
+    ) -> rusqlite::Result<()> {
         tx.write(&mut self.raw)
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         let (migration, id) = self.migration_step.unzip();
@@ -675,17 +712,23 @@ impl Delivery {
             )?;
         }
         ext.execute(
-            "INSERT INTO ext_wallet_delivery(account,migration,step,txid,raw,attempt)
-             VALUES(?,?,?,?,?,?)",
+            "INSERT INTO ext_wallet_delivery(account,migration,step,txid,raw,auth,attempt)
+             VALUES(?,?,?,?,?,?,?)",
             (
                 self.account.expose_uuid(),
                 migration,
                 id,
                 self.txid.as_ref(),
                 &self.raw,
+                tx.auth_commitment(&())
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?
+                    .as_bytes(),
                 &self.attempt,
             ),
         )?;
-        Ok(initial)
+        Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
