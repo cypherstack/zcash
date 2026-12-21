@@ -9,6 +9,17 @@ import 'package:zcash_flutter/src/hook/host_build.dart';
 import 'package:zcash_flutter/src/hook/rustup.dart';
 
 void main() {
+  test('macOS SQLCipher builds use the SDK-aware compiler for that target', () {
+    expect(hostCargoEnvironment('aarch64-apple-darwin'), {
+      'CC_aarch64_apple_darwin': '/usr/bin/clang',
+    });
+    expect(hostCargoEnvironment('x86_64-apple-darwin'), {
+      'CC_x86_64_apple_darwin': '/usr/bin/clang',
+    });
+    expect(hostCargoEnvironment('x86_64-unknown-linux-gnu'), isEmpty);
+    expect(hostCargoEnvironment('x86_64-pc-windows-msvc'), isEmpty);
+  });
+
   test('builds with the release the crate pins', () {
     expect(
       pinnedRustToolchain('native/zcash-ffi'),

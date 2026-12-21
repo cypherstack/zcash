@@ -141,7 +141,7 @@ rand = "0.10"
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
-core-foundation-sys = "0.8.7"
+core-foundation-sys = { version = "0.8.7", features = ["mac_os_10_8_features"] }
 
 [patch.crates-io]
 zcash_client_sqlite = { path = "vendor/zcash_client_sqlite" }

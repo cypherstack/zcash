@@ -75,6 +75,14 @@ List<String> hostCargoBuildArguments({
   targetDir,
 ];
 
+/// Flutter's Xcode environment puts the toolchain directory ahead of the
+/// SDK-aware compiler shim. The bare compiler cannot find the system headers
+/// needed by SQLCipher. Scope the shim to this Cargo target.
+Map<String, String> hostCargoEnvironment(String triple) => {
+  if (triple.endsWith('-apple-darwin'))
+    'CC_${triple.replaceAll('-', '_')}': '/usr/bin/clang',
+};
+
 Future<String> buildHostLibrary({
   required String manifestDir,
   required String targetDir,
@@ -100,6 +108,7 @@ Future<String> buildHostLibrary({
       cross: cross,
       release: release,
     ),
+    environment: hostCargoEnvironment(rustTriple),
   );
   if (result.exitCode != 0) {
     throw StateError(

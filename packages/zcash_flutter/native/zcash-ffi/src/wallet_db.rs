@@ -81,6 +81,22 @@ fn string<'a>(req: &'a Value, name: &str) -> ResultOf<&'a str> {
         .ok_or(Unavailable)
 }
 
+fn database_path(req: &Value) -> ResultOf<std::path::PathBuf> {
+    let path = Path::new(string(req, "path")?);
+    // Apple APIs can return /var/... even though /var is a system alias.
+    // Resolve only the known root alias. The wallet directory, database
+    // and every intervening component still have to pass the no-link checks.
+    #[cfg(target_vendor = "apple")]
+    for (alias, physical) in [("/var", "/private/var"), ("/tmp", "/private/tmp")] {
+        if let Ok(suffix) = path.strip_prefix(alias) {
+            if fs::canonicalize(alias).is_ok_and(|p| p == Path::new(physical)) {
+                return Ok(Path::new(physical).join(suffix));
+            }
+        }
+    }
+    Ok(path.to_path_buf())
+}
+
 fn lease(path: &Path) -> ResultOf<fs::File> {
     let parent = path.parent().ok_or(Unavailable)?;
     if !path.is_absolute()
@@ -117,7 +133,7 @@ fn lease(path: &Path) -> ResultOf<fs::File> {
 
 // Deletion is also used after an interrupted creation when no key exists.
 fn delete(req: &Value) -> ResultOf<Value> {
-    let path = Path::new(string(req, "path")?);
+    let path = database_path(req)?;
     let wallet = string(req, "wallet")?;
     let parent = path.parent().ok_or(Unavailable)?;
     if wallet.contains(['/', '\\', ':'])
@@ -127,7 +143,7 @@ fn delete(req: &Value) -> ResultOf<Value> {
     {
         return Err(Unavailable);
     }
-    let _guard = lease(path)?;
+    let _guard = lease(&path)?;
     let mut files = Vec::new();
     for suffix in ["-wal", "-shm", "-journal", "", ".lock"] {
         let mut p = path.as_os_str().to_owned();
@@ -291,19 +307,19 @@ impl Wallet {
     }
 
     fn connect(req: &Value, key: &[u8; 32], create: bool) -> ResultOf<Self> {
-        let path = Path::new(string(req, "path")?);
+        let path = database_path(req)?;
         let wallet = string(req, "wallet")?;
         let network = string(req, "network")?;
         let fingerprint = string(req, "fingerprint")?;
         let kind = crate::parse_network_type_label(network).ok_or(Unavailable)?;
         let activation =
             crate::staged_regtest::read_activation_height(req, kind).map_err(|_| Unavailable)?;
-        let lease = lease(path)?;
+        let lease = lease(&path)?;
         #[cfg(target_vendor = "apple")]
         crate::backup::exclude_directory(path.parent().ok_or(Unavailable)?)?;
         let mut instance = Self {
-            conn: open(path, key, create)?,
-            opened: fs::symlink_metadata(path).map_err(|_| Unavailable)?,
+            conn: open(&path, key, create)?,
+            opened: fs::symlink_metadata(&path).map_err(|_| Unavailable)?,
             params: WalletNetwork { kind, activation },
             account: None,
             delivery: None,
@@ -426,10 +442,7 @@ impl Wallet {
             None if prior == self.prior()? => (),
             Some(block)
                 if block.block_height() == anchor.block_height()
-                    && block.block_hash() == anchor.block_hash() =>
-            {
-                ()
-            }
+                    && block.block_hash() == anchor.block_hash() => {}
             _ => return Err(Unavailable),
         }
         let blocks = Batch::read(&req["blocks"], &anchor)?;

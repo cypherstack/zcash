@@ -588,7 +588,8 @@ mod tests {
         let preview = plan_zip318_migration_json(&json!({
             "engine":"preview","network":"regtest","tip_height":1000,
             "note_values":[1_015_000],"nullifiers":[spends[0]["nullifier"]]
-        })).unwrap();
+        }))
+        .unwrap();
         let detached = json!({
             "engine":"commit","network":"regtest","tip_height":1000,
             "ticket":preview["ticket"],"seed":SEED_HEX,"orchard_spends":spends,
