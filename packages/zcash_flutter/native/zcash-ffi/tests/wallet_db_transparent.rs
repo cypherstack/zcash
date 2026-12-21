@@ -20,11 +20,23 @@ use zcash_transparent::{
 };
 
 fn transaction(prevout: OutPoint, recipient: TransparentAddress, amounts: [u64; 2]) -> Transaction {
+    transaction_to(prevout, [recipient; 2], amounts)
+}
+
+fn transaction_to(
+    prevout: OutPoint,
+    recipients: [TransparentAddress; 2],
+    amounts: [u64; 2],
+) -> Transaction {
     let bundle = Bundle::from_legacy_parts(
         vec![TxIn::from_parts(prevout, Script::default(), u32::MAX)],
         amounts
-            .map(|v| TxOut::new(Zatoshis::const_from_u64(v), recipient.script().into()))
-            .to_vec(),
+            .into_iter()
+            .zip(recipients)
+            .map(|(v, recipient)| {
+                TxOut::new(Zatoshis::const_from_u64(v), recipient.script().into())
+            })
+            .collect(),
         Authorized,
     );
     TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
@@ -139,6 +151,67 @@ fn transparent_history_spends_only_the_observed_outpoint_at_a_shared_address() {
     access(&json!({"op":"close","handle":handle}), &key).unwrap();
 }
 
+#[test]
+fn transparent_history_recognizes_internal_index_fifteen_without_external_activity() {
+    verify_gap(true, false);
+}
+
+#[test]
+fn transparent_history_extends_each_gap_for_combined_and_reverse_order_deposits() {
+    for internal in [false, true] {
+        verify_gap(internal, true);
+    }
+}
+
+fn verify_gap(internal: bool, extend: bool) {
+    use zcash_keys::keys::transparent::NonHardenedChildIndex;
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, _, _, _) = fixture(&dir);
+    let viewing = UnifiedSpendingKey::from_seed(&MainNetwork, &[42; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key();
+    let key = viewing.p2pkh().unwrap();
+    let at = |index| {
+        let child = NonHardenedChildIndex::from_index(index).unwrap();
+        if internal {
+            key.derive_internal_ivk().unwrap().derive_address(child)
+        } else {
+            key.derive_external_ivk().unwrap().derive_address(child)
+        }
+        .unwrap()
+    };
+    let first = transaction_to(
+        OutPoint::new([22; 32], 0),
+        [at(15), at(if extend { 35 } else { 15 })],
+        [50_000, 75_000],
+    );
+    let later = transaction(OutPoint::new([23; 32], 0), at(55), [50_000, 75_000]);
+    let mut history = vec![json!({"height":1_687_104,"hex":wire(&first)})];
+    if extend {
+        history.insert(0, json!({"height":1_687_105,"hex":wire(&later)}));
+    }
+    let req = json!({"op":"write","kind":"projection","handle":handle,"revision":0,
+        "value":{"sync_state":{"cursor":{"next_height":1_687_106}}},
+        "transparent_transactions":history});
+    access(&req, &KEY).unwrap();
+    let balance = access(&json!({"op":"balances","handle":handle}), &KEY).unwrap();
+    assert_eq!(
+        balance["transparent"]["total"],
+        if extend { 250_000 } else { 125_000 }
+    );
+    let funding = if extend { later } else { first };
+    let payment = transaction(
+        OutPoint::new(*funding.txid().as_ref(), 0),
+        TransparentAddress::PublicKeyHash([10; 20]),
+        [20_000, 20_000],
+    );
+    let handed = delivery(&json!({"op":"delivery","action":"begin","handle":handle,
+        "tip":1_687_105,"txid":payment.txid().to_string(),"retry":false,
+        "fee":10_000,"hex":wire(&payment),"nullifiers":[]}));
+    assert_eq!(handed["status"], "ok");
+    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+}
+
 fn delivery(req: &Value) -> Value {
     let request = CString::new(req.to_string()).unwrap();
     unsafe {
@@ -148,6 +221,32 @@ fn delivery(req: &Value) -> Value {
         zcash_ffi::zcash_ffi_free_string(ptr);
         value
     }
+}
+
+#[test]
+fn local_refusal_survives_concurrent_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, income, spend, _) = fixture(&dir);
+    let mut refresh = json!({"op":"write","kind":"projection","handle":handle,"revision":0,
+        "value":{"sync_state":{"cursor":{"next_height":1_687_106}}},
+        "transparent_transactions":[{"height":1_687_104,"hex":wire(&income)}]});
+    access(&refresh, &KEY).unwrap();
+    let txid = spend.txid().to_string();
+    let mut request = json!({"op":"delivery","action":"begin","handle":handle,"retry":false,
+        "tip":1_687_105,"txid":txid,"fee":10_000,"hex":wire(&spend),"nullifiers":[]});
+    let reply = delivery(&request);
+    assert_eq!(reply["status"], "ok");
+    refresh["revision"] = json!(1);
+    refresh["transparent_transactions"] = json!([]);
+    let raced = access(&refresh, &KEY);
+    let refused = delivery(&json!({"op":"delivery","action":"refused","handle":handle,
+        "txid":txid,"attempt":reply["attempt"]}));
+    assert_eq!(refused["status"], "ok");
+    assert!(raced.is_err());
+    access(&refresh, &KEY).unwrap();
+    request["retry"] = json!(true);
+    assert!(delivery(&request).get("hex").is_none());
+    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
 }
 
 #[test]

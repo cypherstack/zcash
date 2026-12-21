@@ -298,12 +298,23 @@ impl Wallet {
         SystemClock,
         rand_core::UnwrapErr<rand::rngs::SysRng>,
     > {
+        use zcash_keys::keys::transparent::gap_limits::GapLimits;
+
+        // Match Stack's public discovery window on both BIP 44 branches.
+        let gap = std::num::NonZeroU32::new(20).unwrap();
+        let defaults = GapLimits::default();
         WalletDb::from_connection(
             &mut self.conn,
             self.params,
             SystemClock,
             rand_core::UnwrapErr(rand::rngs::SysRng),
         )
+        .with_gap_limits(GapLimits::new(
+            gap,
+            gap,
+            defaults.ephemeral(),
+            defaults.pq_external(),
+        ))
     }
 
     fn connect(req: &Value, key: &[u8; 32], create: bool) -> ResultOf<Self> {
@@ -654,6 +665,12 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
     let mut guard = session.lock().map_err(|_| Unavailable)?;
     let wallet = guard.as_mut().ok_or(Unavailable)?;
     wallet.check_file()?;
+    // Only the live first attempt can certify non-submission. A concurrent
+    // refresh must not invalidate that receipt while the caller checks the
+    // route or waits for the RPC. It can resume after the outcome commits.
+    if wallet.delivery.is_some() && !matches!(op, "read" | "info" | "balances") {
+        return Err(Unavailable);
+    }
     match op {
         "initialize" => wallet.initialize(req),
         "info" => wallet.info(),
@@ -686,8 +703,9 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
                     if kind != "projection" {
                         return Err(Unavailable);
                     }
+                    let tip = db.block_fully_scanned()?.ok_or(Unavailable)?.block_height();
+                    let mut pending = Vec::new();
                     for observation in observations.as_array().ok_or(Unavailable)? {
-                        let tip = db.block_fully_scanned()?.ok_or(Unavailable)?.block_height();
                         let height = observation["height"]
                             .as_u64()
                             .and_then(|h| u32::try_from(h).ok())
@@ -708,12 +726,27 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
                         {
                             return Err(Unavailable);
                         }
-                        zcash_client_backend::data_api::wallet::decrypt_and_store_transaction(
-                            &params,
-                            db,
-                            &transaction,
-                            Some(height),
-                        )?;
+                        pending.push((transaction, height));
+                    }
+                    // History need not be in address order. Upstream ignores an
+                    // unknown receiver until another deposit advances the gap,
+                    // or a spend until its funding outpoint is known.
+                    while !pending.is_empty() {
+                        let before = pending.len();
+                        for (transaction, height) in std::mem::take(&mut pending) {
+                            zcash_client_backend::data_api::wallet::decrypt_and_store_transaction(
+                                &params,
+                                db,
+                                &transaction,
+                                Some(height),
+                            )?;
+                            if db.get_tx_height(transaction.txid())? != Some(height) {
+                                pending.push((transaction, height));
+                            }
+                        }
+                        if pending.len() == before {
+                            return Err(Unavailable);
+                        }
                     }
                 }
                 let revision = write(ext, kind, req)?;

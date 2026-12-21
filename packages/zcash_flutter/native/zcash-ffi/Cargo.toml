@@ -29,7 +29,7 @@ prost = "0.14"
 hex = "0.4"
 bs58 = { version = "0.5", features = ["check"] }
 zcash_client_backend = { version = "0.26.0", features = ["orchard"] }
-zcash_keys = { version = "0.18.1", features = ["sapling", "orchard", "transparent-inputs"] }
+zcash_keys = { version = "0.18.1", features = ["sapling", "orchard", "transparent-inputs", "unstable"] }
 zcash_primitives = "0.32.1"
 zcash_address = "0.15.1"
 zcash_protocol = { version = "0.12.1", features = ["std", "local-consensus"] }
