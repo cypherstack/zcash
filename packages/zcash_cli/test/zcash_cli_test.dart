@@ -74,15 +74,19 @@ void main() {
       expect(stdout, contains('capability sapling_scan: supported'));
       expect(
         stdout,
-        contains('capability orchard_note_discovery: unsupported'),
+        contains('capability transparent_input_derivation: supported'),
       );
       expect(
         stdout,
-        contains('capability transparent_transaction_build: unsupported'),
+        contains('capability orchard_note_discovery: experimental'),
       );
       expect(
         stdout,
-        contains('capability sapling_transaction_build: unsupported'),
+        contains('capability transparent_transaction_build: experimental'),
+      );
+      expect(
+        stdout,
+        contains('capability sapling_transaction_build: experimental'),
       );
       expect(stdout, isNot(contains(_seed)));
       expect(stdout, isNot(contains('uview')));
@@ -114,7 +118,8 @@ void main() {
         expect(decoded['zcash_ffi_version'], isA<String>());
         final capabilities = decoded['capabilities'] as Map<String, Object?>;
         expect(capabilities['sapling_scan'], 'supported');
-        expect(capabilities['orchard_note_discovery'], 'unsupported');
+        expect(capabilities['orchard_note_discovery'], 'experimental');
+        expect(capabilities['transparent_input_derivation'], 'supported');
         expect(result.stdout as String, isNot(contains(_seed)));
       },
     );
