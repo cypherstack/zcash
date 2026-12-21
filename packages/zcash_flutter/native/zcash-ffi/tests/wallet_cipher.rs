@@ -129,6 +129,16 @@ fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
         "the caller substituted a different birthday block"
     );
     scan["blocks"] = json!([block(419200)]);
+    let mut bad_history = scan.clone();
+    bad_history["transparent_transactions"] = json!([{
+        "height":419200, "block_hash":"01".repeat(32), "txid":"10".repeat(32), "hex":"ff"
+    }]);
+    assert!(
+        access(&bad_history, &key).is_err(),
+        "malformed transparent history advanced the scan"
+    );
+    let before = access(&json!({"op":"info","handle":handle}), &key).unwrap();
+    assert!(before["scanned"].is_null());
     let mut stale = scan.clone();
     stale["revision"] = json!(1);
     assert!(access(&stale, &key).is_err());
@@ -140,8 +150,16 @@ fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
         419200
     );
     assert_eq!(scanned["revision"], 1);
+    let unknown = access(
+        &json!({
+            "op":"memos", "handle": handle, "txid":"07".repeat(32), "height":419200
+        }),
+        &key,
+    )
+    .unwrap();
+    assert_eq!(unknown, json!({"mined":false,"known":false,"memos":[]}));
     let stale = json!({"op":"write","kind":"projection","handle":handle,"revision":1,
-        "value":{"sync_state":{"cursor":{"next_height":419200}}}});
+        "value":{"cursor":{"next_height":419200}}});
     assert!(
         access(&stale, &key).is_err(),
         "a stale cursor replaced the active tip"

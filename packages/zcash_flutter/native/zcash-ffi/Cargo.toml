@@ -135,10 +135,11 @@ ironwood-tx-build = [
 ]
 
 [dev-dependencies]
+wagyu-zcash-parameters = "0.2"
 tempfile = "3"
 zcash_client_sqlite = { version = "0.24", default-features = false, features = ["orchard", "transparent-inputs", "test-dependencies"] }
 sapling = { package = "sapling-crypto", version = "0.10" }
-zcash_client_backend = { version = "0.26.0", features = ["orchard", "test-dependencies"] }
+zcash_client_backend = { version = "0.26.0", features = ["orchard", "test-dependencies", "unstable"] }
 orchard = { version = "0.17.0", features = ["test-dependencies"] }
 zcash_note_encryption = "0.5.1"
 rand = "0.10"

@@ -1,6 +1,7 @@
 //! A native handle owns one encrypted wallet and its exclusive writer lease.
 //! Closing the handle revokes access and waits for any active call to finish.
 mod selection;
+mod views;
 use crate::wallet_recovery::{Delivery, Recovery};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use prost::Message;
@@ -33,6 +34,14 @@ use zcash_client_sqlite::{
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::consensus::NetworkUpgrade;
 use zcash_protocol::consensus::{MainNetwork, NetworkType, Parameters, TestNetwork};
+
+pub(crate) fn confirmations() -> zcash_client_backend::data_api::wallet::ConfirmationsPolicy {
+    // Stack uses the same anchor for preview, confirmation, and balances.
+    zcash_client_backend::data_api::wallet::ConfirmationsPolicy::new_symmetrical(
+        std::num::NonZeroU32::new(4).unwrap(),
+        false,
+    )
+}
 
 struct WalletIdentity;
 
@@ -359,12 +368,12 @@ impl Wallet {
                 .init_or_migrate(&mut instance.db())
                 .map_err(|_| Unavailable)?;
             instance.conn.execute(
-                "INSERT INTO ext_stack_identity VALUES(1,?,?,1,?,?,NULL)",
+                "INSERT INTO ext_stack_identity VALUES(1,?,?,2,?,?,NULL)",
                 (wallet, network, fingerprint, activation),
             )?;
         }
         let birthday:Option<Vec<u8>>=instance.conn.query_row(
-            "SELECT birthday FROM ext_stack_identity WHERE id=1 AND wallet=? AND network=? AND format=1 AND fingerprint=? AND activation IS ?",
+            "SELECT birthday FROM ext_stack_identity WHERE id=1 AND wallet=? AND network=? AND format=2 AND fingerprint=? AND activation IS ?",
             (wallet,network,fingerprint,activation), |r|r.get(0))?;
         match (instance.db().get_account_ids()?.as_slice(), birthday) {
             ([], None) => (),
@@ -494,6 +503,7 @@ impl Wallet {
                 {
                     return Err(Unavailable);
                 }
+                observe_transparent(db, params, req)?;
                 update_projection(ext, req)
             })?;
         Ok(json!({"revision":revision,"scanned":u32::from(end)}))
@@ -566,13 +576,11 @@ impl Wallet {
     }
 
     fn balances(&mut self) -> ResultOf<Value> {
-        use zcash_client_backend::data_api::{
-            wallet::ConfirmationsPolicy, AccountBalance, Balance,
-        };
+        use zcash_client_backend::data_api::{AccountBalance, Balance};
         let id = self.account.ok_or(Unavailable)?;
         let snapshot = self
             .db()
-            .get_wallet_snapshot(ConfirmationsPolicy::MIN)?
+            .get_wallet_snapshot(confirmations())?
             .ok_or(Unavailable)?;
         let account = snapshot
             .account_balances()
@@ -647,6 +655,64 @@ fn update_projection(
     }
 }
 
+fn observe_transparent<W>(db: &mut W, params: WalletNetwork, req: &Value) -> ResultOf<()>
+where
+    W: WalletWrite + WalletRead<Error = SqliteClientError>,
+{
+    if let Some(observations) = req.get("transparent_transactions") {
+        let tip = db.block_fully_scanned()?.ok_or(Unavailable)?.block_height();
+        let mut pending = Vec::new();
+        for observation in observations.as_array().ok_or(Unavailable)? {
+            let height = observation["height"]
+                .as_u64()
+                .and_then(|h| u32::try_from(h).ok())
+                .filter(|h| *h > 0 && *h <= u32::from(tip))
+                .map(BlockHeight::from)
+                .ok_or(Unavailable)?;
+            let raw = hex::decode(string(observation, "hex")?).map_err(|_| Unavailable)?;
+            let branch = zcash_protocol::consensus::BranchId::for_height(&params, height);
+            let mut reader = raw.as_slice();
+            let transaction = zcash_primitives::transaction::Transaction::read(&mut reader, branch)
+                .map_err(|_| Unavailable)?;
+            if !reader.is_empty()
+                || db
+                    .get_block_hash(height)?
+                    .is_none_or(|hash| observation["block_hash"] != hex::encode(hash.0))
+                || observation["txid"] != transaction.txid().to_string()
+                || db
+                    .get_tx_height(transaction.txid())?
+                    .is_some_and(|known| known != height)
+                || transaction.consensus_branch_id() != branch
+                || transaction.transparent_bundle().is_none()
+            {
+                return Err(Unavailable);
+            }
+            pending.push((transaction, height));
+        }
+        // History need not be in address order. Upstream ignores an
+        // unknown receiver until another deposit advances the gap,
+        // or a spend until its funding outpoint is known.
+        while !pending.is_empty() {
+            let before = pending.len();
+            for (transaction, height) in std::mem::take(&mut pending) {
+                zcash_client_backend::data_api::wallet::decrypt_and_store_transaction(
+                    &params,
+                    db,
+                    &transaction,
+                    Some(height),
+                )?;
+                if db.get_tx_height(transaction.txid())? != Some(height) {
+                    pending.push((transaction, height));
+                }
+            }
+            if pending.len() == before {
+                return Err(Unavailable);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
     let op = string(req, "op")?;
     if op == "delete" {
@@ -685,12 +751,20 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
     // Only the live first attempt can certify non-submission. A concurrent
     // refresh must not invalidate that receipt while the caller checks the
     // route or waits for the RPC. It can resume after the outcome commits.
-    if wallet.delivery.is_some() && !matches!(op, "read" | "info" | "balances") {
+    if wallet.delivery.is_some()
+        && !matches!(
+            op,
+            "read" | "info" | "balances" | "view" | "history" | "memos"
+        )
+    {
         return Err(Unavailable);
     }
     match op {
         "initialize" => wallet.initialize(req),
         "info" => wallet.info(),
+        "view" => wallet.view(),
+        "history" => wallet.history_page(req),
+        "memos" => wallet.memos(req),
         "balances" => wallet.balances(),
         "scan" => wallet.scan(req),
         "rewind" => wallet.rewind(req),
@@ -701,7 +775,7 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
             let params = wallet.params;
             wallet.db().transactionally_with_extension(|db, ext| {
                 if let Some(id) = account.filter(|_| kind == "projection") {
-                    let cursor = &req["value"]["sync_state"]["cursor"];
+                    let cursor = &req["value"]["cursor"];
                     let next = if let Some(block) = db.block_fully_scanned()? {
                         if let Some(hash) = cursor.get("prior_block_hash") {
                             if hash != &hex::encode(block.block_hash().0) {
@@ -716,55 +790,10 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
                         return Err(Unavailable);
                     }
                 }
-                if let Some(observations) = req.get("transparent_transactions") {
-                    if kind != "projection" {
-                        return Err(Unavailable);
-                    }
-                    let tip = db.block_fully_scanned()?.ok_or(Unavailable)?.block_height();
-                    let mut pending = Vec::new();
-                    for observation in observations.as_array().ok_or(Unavailable)? {
-                        let height = observation["height"]
-                            .as_u64()
-                            .and_then(|h| u32::try_from(h).ok())
-                            .filter(|h| *h > 0 && *h <= u32::from(tip))
-                            .map(BlockHeight::from)
-                            .ok_or(Unavailable)?;
-                        let raw =
-                            hex::decode(string(observation, "hex")?).map_err(|_| Unavailable)?;
-                        let branch =
-                            zcash_protocol::consensus::BranchId::for_height(&params, height);
-                        let mut reader = raw.as_slice();
-                        let transaction =
-                            zcash_primitives::transaction::Transaction::read(&mut reader, branch)
-                                .map_err(|_| Unavailable)?;
-                        if !reader.is_empty()
-                            || transaction.consensus_branch_id() != branch
-                            || transaction.transparent_bundle().is_none()
-                        {
-                            return Err(Unavailable);
-                        }
-                        pending.push((transaction, height));
-                    }
-                    // History need not be in address order. Upstream ignores an
-                    // unknown receiver until another deposit advances the gap,
-                    // or a spend until its funding outpoint is known.
-                    while !pending.is_empty() {
-                        let before = pending.len();
-                        for (transaction, height) in std::mem::take(&mut pending) {
-                            zcash_client_backend::data_api::wallet::decrypt_and_store_transaction(
-                                &params,
-                                db,
-                                &transaction,
-                                Some(height),
-                            )?;
-                            if db.get_tx_height(transaction.txid())? != Some(height) {
-                                pending.push((transaction, height));
-                            }
-                        }
-                        if pending.len() == before {
-                            return Err(Unavailable);
-                        }
-                    }
+                if kind == "projection" {
+                    observe_transparent(db, params, req)?;
+                } else if req.get("transparent_transactions").is_some() {
+                    return Err(Unavailable);
                 }
                 let revision = write(ext, kind, req)?;
                 Ok(json!({"revision":revision}))

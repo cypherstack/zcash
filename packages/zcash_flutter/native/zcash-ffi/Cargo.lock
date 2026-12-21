@@ -2735,6 +2735,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "uuid",
+ "wagyu-zcash-parameters",
  "zcash_address",
  "zcash_client_backend",
  "zcash_client_sqlite",
