@@ -26,6 +26,7 @@ use zcash_pool_migration::{
     satisfiability::{
         advance_migration, classify_input_observations, AdvanceConfig, DuenessTargets,
         InputObservation, ReorgSettleDepth, ReplanThreshold, StepSatisfiability,
+        UnsatisfiableCause,
     },
     state::{AdvanceStep, Blocker},
 };
@@ -135,6 +136,7 @@ struct Store {
     state: Option<MigrationState>,
     tip: BlockHeight,
     notes: HashMap<Nf, BlockHeight>,
+    #[cfg(test)]
     spent: HashMap<Nf, TxId>,
     mined: HashMap<TxId, BlockHeight>,
 }
@@ -144,10 +146,56 @@ impl Store {
             tip,
             state,
             notes: HashMap::new(),
+            #[cfg(test)]
             spent: HashMap::new(),
             mined: HashMap::new(),
         }
     }
+    // Limit observations to this signed plan, at the same fully scanned
+    // tip as advance_migration. Unmined holds are not chain spends.
+    fn read(&mut self, wallet: &mut Wallet, state: &MigrationState) -> ResultOf<bool> {
+        let db =
+            WalletDb::from_connection(&*wallet.conn, wallet.params, SystemClock, BuildRng::os());
+        let ledger =
+            PoolMigrations::for_account(wallet.params, SystemClock, &*wallet.conn, wallet.account)
+                .map_err(|_| invalid())?;
+        let mut conflict = false;
+        for tx in state.transactions() {
+            if let Some(id) = tx.txid() {
+                if let Some(h) = ledger.mined_height(id).map_err(|_| invalid())? {
+                    self.mined.insert(id, h);
+                    continue;
+                }
+            }
+            if matches!(
+                ledger
+                    .check_step_satisfiability(tx, ReorgSettleDepth::new(3))
+                    .map_err(|_| invalid())?,
+                StepSatisfiability::Unsatisfiable {
+                    cause: UnsatisfiableCause::InputsSpent { .. },
+                    ..
+                }
+            ) {
+                conflict = true;
+            }
+            for &nf in tx.spend_nullifiers() {
+                let Some((owner, id)) = db
+                    .note_id_for_nullifier(zcash_protocol::ShieldedPool::Orchard, nf)
+                    .map_err(|_| invalid())?
+                else {
+                    continue;
+                };
+                if owner != wallet.account {
+                    return Err(invalid());
+                }
+                if let Some(h) = ledger.mined_height(*id.txid()).map_err(|_| invalid())? {
+                    self.notes.insert(nf, h);
+                }
+            }
+        }
+        Ok(conflict)
+    }
+    #[cfg(test)]
     fn observe(&mut self, req: &Value) -> ResultOf<()> {
         for row in req["notes"].as_array().ok_or_else(invalid)? {
             let h = height(&row[1])?;
@@ -190,9 +238,11 @@ impl PoolMigrationRead for Store {
             .spend_nullifiers()
             .iter()
             .map(|nf| {
-                let observed = if self.spent.contains_key(nf) {
-                    InputObservation::SeenSpent
-                } else if self.notes.contains_key(nf) {
+                #[cfg(test)]
+                if self.spent.contains_key(nf) {
+                    return (*nf, InputObservation::SeenSpent);
+                }
+                let observed = if self.notes.contains_key(nf) {
                     InputObservation::Unspent
                 } else {
                     InputObservation::Unknown
@@ -705,7 +755,23 @@ fn run_for<P: Parameters + Copy>(
             ("wait".to_owned(), None)
         }
         "advance" | "prove" | "rebuild" => {
-            store.observe(req)?;
+            let conflict = match wallet.as_deref_mut() {
+                Some(w) => store.read(w, &state)?,
+                #[cfg(test)]
+                None => {
+                    store.observe(req)?;
+                    state.transactions().iter().any(|tx| {
+                        tx.spend_nullifiers().iter().any(|nf| {
+                            store
+                                .spent
+                                .get(nf)
+                                .is_some_and(|spender| Some(*spender) != tx.txid())
+                        })
+                    })
+                }
+                #[cfg(not(test))]
+                None => return Err(invalid()),
+            };
             // A missing inclusion after rewind is different from a spent input.
             // Sweep the remaining mined transactions again on the current fork.
             let mut rewind = tip;
@@ -734,30 +800,28 @@ fn run_for<P: Parameters + Copy>(
             )?;
             // The wallet promises to stop the entire schedule when any
             // planned input is spent elsewhere, including a later layer.
-            if state.transactions().iter().any(|tx| {
-                // A fully scanned fork can also have lost a deposit outright.
-                // Wait for any producer inside the plan to settle first.
-                let funded = tx.depends_on().iter().all(|&parent| {
-                    at(&state, parent)
-                        .ok()
-                        .and_then(|p| p.state().mined_height())
-                        .is_some_and(|h| h + 3 <= tip)
-                });
-                tx.spend_nullifiers()
-                    .iter()
-                    .any(|nf| match store.spent.get(nf) {
-                        Some(spender) => Some(*spender) != tx.txid(),
-                        None => {
-                            funded
-                                && !store.notes.contains_key(nf)
-                                && match tx.state() {
-                                    MigrationTxState::Mined { .. } => false,
-                                    MigrationTxState::Broadcast { .. } => tx.expiry_height() <= tip,
-                                    _ => true,
-                                }
+            if conflict
+                || state.transactions().iter().any(|tx| {
+                    // A fully scanned fork can also have lost a deposit outright.
+                    // Wait for any producer inside the plan to settle first.
+                    let funded = tx.depends_on().iter().all(|&parent| {
+                        at(&state, parent)
+                            .ok()
+                            .and_then(|p| p.state().mined_height())
+                            .is_some_and(|h| h + 3 <= tip)
+                    });
+                    funded
+                        && match tx.state() {
+                            MigrationTxState::Mined { .. } => false,
+                            MigrationTxState::Broadcast { .. } => tx.expiry_height() <= tip,
+                            _ => true,
                         }
-                    })
-            }) {
+                        && tx
+                            .spend_nullifiers()
+                            .iter()
+                            .any(|nf| !store.notes.contains_key(nf))
+                })
+            {
                 next = ("replan".into(), None);
             }
             if op != "advance" {
@@ -981,6 +1045,16 @@ mod tests {
             sign(vec![a, b]).is_err(),
             "recent funding must wait for its anchor"
         );
+        let state = sign(vec![a]).unwrap();
+        wallet.persist(&state).unwrap();
+        let mut req = json!({"engine":"current", "network":"regtest", "tip_height":u32::from(tip)});
+        let loaded = run_for(params, &req, Some(&mut wallet)).unwrap();
+        req["engine"] = json!("advance");
+        req["snapshot"] = loaded["snapshot"].clone();
+        // No Dart note set or spend index. The plan's funding is in WalletDb.
+        let result = run_for(params, &req, Some(&mut wallet)).unwrap();
+        assert_ne!(result["snapshot"]["action"], "replan");
+        assert_eq!(result["snapshot"]["state"], req["snapshot"]["state"]);
     }
 
     #[test]
