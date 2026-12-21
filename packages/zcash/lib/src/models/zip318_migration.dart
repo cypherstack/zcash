@@ -217,75 +217,6 @@ class Zip318Denominations {
     );
   }
 
-  /// The denominations one note of [zatoshis] can fund one after another,
-  /// each transfer from the change of the one before it and each paying
-  /// [feeZatoshis] on top of its denomination. The largest first. What is
-  /// left cannot fund a transfer.
-  ///
-  /// [decompose] leaves the fees to the caller, which suits funding notes
-  /// that note preparation made exact. Without it the fees come out of the
-  /// same note.
-  Zip318Decomposition decomposeFunded(int zatoshis, int feeZatoshis) {
-    if (zatoshis < 0 || feeZatoshis < 0) {
-      throw ZcashModelException(
-        'migratable value and fee must not be negative',
-      );
-    }
-    if (zatoshis > maxMoneyZatoshis) {
-      throw ZcashModelException('migratable value exceeds the money supply');
-    }
-    final descending = canonical.reversed.toList(growable: false);
-    var remaining = zatoshis;
-    final parts = <int>[];
-    while (true) {
-      final affordable = remaining - feeZatoshis;
-      final part = descending.where((d) => d <= affordable).firstOrNull;
-      if (part == null) break;
-      parts.add(part);
-      remaining -= part + feeZatoshis;
-    }
-    return Zip318Decomposition(
-      parts: parts,
-      residualZatoshis: remaining,
-      parameters: parameters,
-    );
-  }
-
-  /// ZIP 318's randomized decomposition, for better balance hiding.
-  Zip318Decomposition decomposeRandomized(int zatoshis, Random rng) {
-    if (zatoshis < 0) {
-      throw ZcashModelException('migratable value must not be negative');
-    }
-    final residual = zatoshis % parameters.maxResidualValueZatoshis;
-    var remaining = zatoshis - residual;
-    final parts = <int>[];
-    final descending = canonical.reversed.toList(growable: false);
-    while (remaining > 0) {
-      final candidates = descending
-          .where((d) => d <= remaining)
-          .toList(growable: false);
-      if (candidates.isEmpty) break;
-      final largest = candidates.first;
-      final place = largest ~/ _leadingDigit(largest, parameters);
-      final roll = rng.nextDouble();
-      // With {1, 2, 5} available, 1 at 10% and 2 at 25%; with only {1, 2},
-      // 1 at 25%. A leading 1, DENOM_CAP included, is its magnitude's only one.
-      final chosen = switch (largest ~/ place) {
-        5 when roll < 0.10 => place,
-        5 when roll < 0.35 => 2 * place,
-        2 when roll < 0.25 => place,
-        _ => largest,
-      };
-      parts.add(chosen);
-      remaining -= chosen;
-    }
-    return Zip318Decomposition(
-      parts: parts,
-      residualZatoshis: residual + remaining,
-      parameters: parameters,
-    );
-  }
-
   static List<int> _digitParts(int digit) => switch (digit) {
     0 => const [],
     1 => const [1],
@@ -299,14 +230,6 @@ class Zip318Denominations {
     9 => const [5, 2, 2],
     _ => throw ZcashModelException('digit out of range: $digit'),
   };
-
-  static int _leadingDigit(int denomination, Zip318Parameters parameters) {
-    var place = parameters.maxResidualValueZatoshis;
-    while (place * 10 <= denomination) {
-      place *= 10;
-    }
-    return denomination ~/ place;
-  }
 }
 
 class Zip318Decomposition {
@@ -572,8 +495,7 @@ class Zip318Schedule {
     );
   }
 
-  /// [fundingNoteHeight] is when the funding notes exist: with note
-  /// preparation, [Zip318PreparationSchedule.estimatedFundingNoteHeight].
+  /// [fundingNoteHeight] is when the funding notes exist.
   /// [startHeight] is raised to [earliestStartHeight] rather than clamping
   /// each transfer, which keeps the drawn gaps intact.
   static Zip318Schedule plan({
@@ -624,93 +546,6 @@ class Zip318Schedule {
       startHeight: start,
     );
   }
-}
-
-class Zip318PreparationSchedule {
-  const Zip318PreparationSchedule({
-    required this.broadcastHeights,
-    required this.actionsPerTransaction,
-    required this.parameters,
-  });
-
-  final List<int> broadcastHeights;
-
-  final int actionsPerTransaction;
-
-  final Zip318Parameters parameters;
-
-  int get transactionCount => broadcastHeights.length;
-
-  /// When the funding notes are expected to exist: the last preparation
-  /// broadcast plus [Zip318Parameters.prepMiningMarginBlocks]. Null with no
-  /// preparation, where the funding notes' own height is the answer.
-  int? get estimatedFundingNoteHeight => broadcastHeights.isEmpty
-      ? null
-      : broadcastHeights.last + parameters.prepMiningMarginBlocks;
-
-  static Zip318PreparationSchedule plan({
-    required int transactionCount,
-    required int startHeight,
-    required Random rng,
-    Zip318Parameters parameters = Zip318Parameters.provisional,
-  }) {
-    if (transactionCount < 0) {
-      throw ZcashModelException('transactionCount must not be negative');
-    }
-    var height = startHeight;
-    final heights = <int>[];
-    for (var i = 0; i < transactionCount; i++) {
-      height = parameters.blockSpacing.advance(
-        height,
-        _drawExponentialDelay(
-          rng,
-          meanBlocks: parameters.prepMeanDelayBlocks,
-          maxBlocks: parameters.prepMaxDelayBlocks,
-        ),
-      );
-      heights.add(height);
-    }
-    return Zip318PreparationSchedule(
-      broadcastHeights: heights,
-      actionsPerTransaction: parameters.prepActionsPerTransaction,
-      parameters: parameters,
-    );
-  }
-}
-
-class Zip318ConsentChecklist {
-  const Zip318ConsentChecklist({
-    this.disclosedPoolCrossingAmounts = false,
-    this.displayedOrchardBalanceAtRisk = false,
-    this.confirmedFullSchedule = false,
-    this.presentedNetworkPrivacyOptions = false,
-    this.separatesSyncFromBroadcast = false,
-    this.limitsOverdueCatchUp = false,
-  });
-
-  /// User consented to publicly revealing pool-crossing amounts (ZIP 315).
-  final bool disclosedPoolCrossingAmounts;
-
-  final bool displayedOrchardBalanceAtRisk;
-
-  final bool confirmedFullSchedule;
-
-  final bool presentedNetworkPrivacyOptions;
-
-  final bool separatesSyncFromBroadcast;
-
-  final bool limitsOverdueCatchUp;
-
-  List<String> get unmetRequirements => [
-    if (!disclosedPoolCrossingAmounts) 'disclosedPoolCrossingAmounts',
-    if (!displayedOrchardBalanceAtRisk) 'displayedOrchardBalanceAtRisk',
-    if (!confirmedFullSchedule) 'confirmedFullSchedule',
-    if (!presentedNetworkPrivacyOptions) 'presentedNetworkPrivacyOptions',
-    if (!separatesSyncFromBroadcast) 'separatesSyncFromBroadcast',
-    if (!limitsOverdueCatchUp) 'limitsOverdueCatchUp',
-  ];
-
-  bool get isSatisfied => unmetRequirements.isEmpty;
 }
 
 /// A draw may round to 0 (same block); ZIP 318 permits that.

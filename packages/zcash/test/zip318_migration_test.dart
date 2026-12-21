@@ -129,50 +129,6 @@ void main() {
       );
     });
 
-    test('randomized decomposition conserves value and stays canonical', () {
-      final rng = Random(11);
-      for (var i = 0; i < 100; i++) {
-        final amount = rng.nextInt(5000) * zec + rng.nextInt(zec);
-        final result = denominations.decomposeRandomized(amount, rng);
-        for (final part in result.parts) {
-          expect(denominations.isCanonical(part), isTrue);
-        }
-        expect(result.migratedZatoshis + result.residualZatoshis, amount);
-      }
-    });
-
-    test('randomized decomposition never exceeds DENOM_CAP', () {
-      final rng = Random(41);
-      for (var i = 0; i < 200; i++) {
-        final result = denominations.decomposeRandomized(25000 * zec, rng);
-        for (final part in result.parts) {
-          expect(denominations.isCanonical(part), isTrue, reason: '$part');
-        }
-        expect(result.migratedZatoshis, 25000 * zec);
-      }
-    });
-
-    test('randomized decomposition uses the ZIP 318 frequencies', () {
-      final rng = Random(43);
-      const trials = 4000;
-      var oneOfOneTwo = 0;
-      var oneOfAll = 0;
-      var twoOfAll = 0;
-      for (var i = 0; i < trials; i++) {
-        // Only {1, 2} ZEC fit under 2 ZEC; all of {1, 2, 5} fit under 5.
-        if (denominations.decomposeRandomized(2 * zec, rng).parts.first ==
-            zec) {
-          oneOfOneTwo++;
-        }
-        final first = denominations.decomposeRandomized(5 * zec, rng).parts;
-        if (first.first == zec) oneOfAll++;
-        if (first.first == 2 * zec) twoOfAll++;
-      }
-      expect(oneOfOneTwo / trials, closeTo(0.25, 0.03));
-      expect(oneOfAll / trials, closeTo(0.10, 0.02));
-      expect(twoOfAll / trials, closeTo(0.25, 0.03));
-    });
-
     test('reports funding note values as denomination plus fee', () {
       final result = denominations.decompose(7 * zec);
       expect(result.transferCount, 2);
@@ -181,82 +137,6 @@ void main() {
         5 * zec + canonicalFee,
         2 * zec + canonicalFee,
       ]);
-    });
-  });
-
-  group('decomposition of one note that pays its own fees', () {
-    test('every part and its fee come out of the note', () {
-      // 3.75 ZEC and the fees of its five transfers, and a little more.
-      const value = 375 * zec ~/ 100 + 5 * canonicalFee + 1234;
-      final funded = denominations.decomposeFunded(value, canonicalFee);
-      expect(funded.parts, [2 * zec, zec, zec ~/ 2, zec ~/ 5, zec ~/ 20]);
-      expect(funded.residualZatoshis, 1234);
-      expect(
-        funded.migratedZatoshis +
-            funded.totalFeeZatoshis(canonicalFee) +
-            funded.residualZatoshis,
-        value,
-      );
-    });
-
-    test('a part is left out when the note cannot pay its fee', () {
-      // One zatoshi short of a second transfer of 1 ZEC and its fee.
-      const value = 3 * zec + 2 * canonicalFee - 1;
-      final funded = denominations.decomposeFunded(value, canonicalFee);
-      expect(funded.parts.first, 2 * zec);
-      expect(funded.parts.skip(1), [
-        zec ~/ 2,
-        zec ~/ 5,
-        zec ~/ 5,
-        zec ~/ 20,
-        zec ~/ 50,
-        zec ~/ 50,
-      ]);
-      for (final part in funded.parts) {
-        expect(denominations.isCanonical(part), isTrue);
-      }
-      expect(
-        funded.migratedZatoshis +
-            funded.totalFeeZatoshis(canonicalFee) +
-            funded.residualZatoshis,
-        value,
-      );
-      expect(funded.residualZatoshis, lessThan(zec ~/ 100 + canonicalFee));
-    });
-
-    test('the change of any transfer funds the rest', () {
-      const value = 987654321;
-      final funded = denominations.decomposeFunded(value, canonicalFee);
-      var remaining = value;
-      for (final part in funded.parts) {
-        remaining -= part + canonicalFee;
-        final rest = denominations.decomposeFunded(remaining, canonicalFee);
-        expect(rest.residualZatoshis, funded.residualZatoshis);
-      }
-      expect(remaining, funded.residualZatoshis);
-    });
-
-    test('a note below the smallest denomination and its fee funds none', () {
-      final none = denominations.decomposeFunded(
-        zec ~/ 100 + canonicalFee - 1,
-        canonicalFee,
-      );
-      expect(none.parts, isEmpty);
-      expect(none.residualZatoshis, zec ~/ 100 + canonicalFee - 1);
-      expect(
-        denominations
-            .decomposeFunded(zec ~/ 100 + canonicalFee, canonicalFee)
-            .parts,
-        [zec ~/ 100],
-      );
-      expect(
-        () => denominations.decomposeFunded(-1, canonicalFee),
-        throwsA(isA<ZcashModelException>()),
-      );
-    });
-
-    test('the fee constant is the fee the tests of the builder expect', () {
-      expect(zip318TransferFeeZatoshis, canonicalFee);
     });
   });
 
@@ -627,116 +507,6 @@ void main() {
     });
   });
 
-  group('phase-1 note preparation', () {
-    test('spaces preparation broadcasts within PREP_MAX_DELAY', () {
-      final schedule = Zip318PreparationSchedule.plan(
-        transactionCount: 40,
-        startHeight: 3400000,
-        rng: Random(31),
-      );
-      expect(schedule.transactionCount, 40);
-      expect(schedule.actionsPerTransaction, 16);
-      var previous = 3400000;
-      for (final height in schedule.broadcastHeights) {
-        final delay = height - previous;
-        expect(delay, inInclusiveRange(0, 96));
-        previous = height;
-      }
-    });
-
-    test('preparation delays have mean PREP_MEAN_DELAY', () {
-      final schedule = Zip318PreparationSchedule.plan(
-        transactionCount: 20000,
-        startHeight: 0,
-        rng: Random(47),
-        parameters: const Zip318Parameters(),
-      );
-      // Redrawing above PREP_MAX_DELAY pulls the mean of 16 down to 15.76.
-      expect(schedule.broadcastHeights.last / 20000, closeTo(15.76, 0.5));
-    });
-
-    test('estimates the funding height as last broadcast plus the margin', () {
-      final schedule = Zip318PreparationSchedule.plan(
-        transactionCount: 3,
-        startHeight: 3400000,
-        rng: Random(71),
-      );
-      expect(
-        schedule.estimatedFundingNoteHeight,
-        schedule.broadcastHeights.last + 10,
-      );
-      expect(
-        Zip318PreparationSchedule.plan(
-          transactionCount: 0,
-          startHeight: 3400000,
-          rng: Random(71),
-        ).estimatedFundingNoteHeight,
-        isNull,
-        reason: 'with no preparation the notes give their own height',
-      );
-    });
-
-    test('preparation is spaced far more tightly than migration', () {
-      const params = Zip318Parameters.provisional;
-      expect(params.prepMeanDelayBlocks, lessThan(params.meanDelayBlocks));
-      expect(params.prepMaxDelayBlocks, lessThan(params.maxDelayBlocks));
-    });
-
-    test('rejects a negative count', () {
-      expect(
-        () => Zip318PreparationSchedule.plan(
-          transactionCount: -1,
-          startHeight: 1,
-          rng: Random(1),
-        ),
-        throwsA(isA<ZcashModelException>()),
-      );
-    });
-  });
-
-  group('consent and behaviour', () {
-    test('an empty checklist names every unmet requirement', () {
-      const checklist = Zip318ConsentChecklist();
-      expect(checklist.isSatisfied, isFalse);
-      expect(
-        checklist.unmetRequirements,
-        containsAll([
-          'disclosedPoolCrossingAmounts',
-          'displayedOrchardBalanceAtRisk',
-          'confirmedFullSchedule',
-          'presentedNetworkPrivacyOptions',
-          'separatesSyncFromBroadcast',
-          'limitsOverdueCatchUp',
-        ]),
-      );
-    });
-
-    test('a partially-met checklist is not satisfied', () {
-      const checklist = Zip318ConsentChecklist(
-        disclosedPoolCrossingAmounts: true,
-        displayedOrchardBalanceAtRisk: true,
-        confirmedFullSchedule: true,
-        presentedNetworkPrivacyOptions: true,
-        separatesSyncFromBroadcast: true,
-      );
-      expect(checklist.isSatisfied, isFalse);
-      expect(checklist.unmetRequirements, ['limitsOverdueCatchUp']);
-    });
-
-    test('a fully-met checklist is satisfied', () {
-      const checklist = Zip318ConsentChecklist(
-        disclosedPoolCrossingAmounts: true,
-        displayedOrchardBalanceAtRisk: true,
-        confirmedFullSchedule: true,
-        presentedNetworkPrivacyOptions: true,
-        separatesSyncFromBroadcast: true,
-        limitsOverdueCatchUp: true,
-      );
-      expect(checklist.isSatisfied, isTrue);
-      expect(checklist.unmetRequirements, isEmpty);
-    });
-  });
-
   group('parameters', () {
     test('are marked provisional', () {
       expect(Zip318Parameters.provisional.isProvisional, isTrue);
@@ -904,14 +674,6 @@ void main() {
         ),
         3544128,
       );
-      // The mining margin is a block count: NU7 does not triple it.
-      final prep = Zip318PreparationSchedule.plan(
-        transactionCount: 2,
-        startHeight: 3600000,
-        rng: Random(79),
-        parameters: mainnet,
-      );
-      expect(prep.estimatedFundingNoteHeight, prep.broadcastHeights.last + 10);
     });
 
     test('refuses a pre-NU7 grid anchor after activation', () {

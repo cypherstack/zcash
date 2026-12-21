@@ -23,7 +23,7 @@ enum Zip318Operation {
 /// Native migration operations return a replacement snapshot. Persist it
 /// atomically with delivery metadata before submitting the extracted bytes.
 /// Treat the snapshot like spending material. Never log or transmit it.
-final class NativeZip318Engine {
+base class NativeZip318Engine {
   const NativeZip318Engine(this.network, {this.regtestNu63ActivationHeight});
 
   final String network;

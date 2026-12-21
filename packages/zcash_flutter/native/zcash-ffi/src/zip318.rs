@@ -103,59 +103,6 @@ impl MigrationBackend for RequestBackend {
     }
 }
 
-// The wallet owns the step identities, readiness and slip policy. Pass only
-// heights and retry kinds to the engine, never notes or signed transactions.
-fn timing(request: &Value, rng: &mut BuildRng) -> Result<Value, BuildError> {
-    let tip = BlockHeight::from_u32(read_height(request, "tip_height")?);
-    let spacing = if request.get("nu7_height").is_some() {
-        BlockSpacing::with_nu7_activation(read_height(request, "nu7_height")?.into())
-    } else {
-        BlockSpacing::UNIFORM
-    };
-    let schedule = SchedulingParams::ZIP_318;
-    match request["timing"].as_str() {
-        Some("anchor") => {
-            let activation = read_height(request, "nu63_height")?.into();
-            let funding = read_height(request, "funding_height")?.into();
-            let grid = AnchorGrid::new(schedule.anchor_bucket_interval(), spacing);
-            let boundary = draw_anchor_boundary(grid, activation, funding, tip, rng);
-            Ok(json!({"boundary": boundary.map(u32::from)}))
-        }
-        Some("expiry") => Ok(json!({"expiry": u32::from(expiry_height(&spacing, tip))})),
-        Some(mode @ ("shift" | "retry")) => {
-            let steps = request["steps"]
-                .as_object()
-                .ok_or_else(|| err("invalid_request", "expected steps by id"))?;
-            let from = if mode == "shift" {
-                BlockHeight::from_u32(read_height(request, "from_height")?)
-            } else {
-                tip
-            };
-            let late = mode == "shift" && spacing.exceeds(from, tip, read_height(request, "slip")?);
-            let mut result = serde_json::Map::new();
-            for (id, step) in steps {
-                let height = if mode == "shift" {
-                    spacing.shift(read_height(&request["steps"], id)?.into(), from, tip)
-                } else {
-                    let delay = match step.as_bool() {
-                        Some(true) => schedule.preparation_delay(),
-                        Some(false) => schedule.transfer_delay(),
-                        None => return Err(err("invalid_request", "expected preparation flag")),
-                    };
-                    spacing.advance(tip, delay.draw(rng))
-                };
-                let expiry = expiry_height(&spacing, height);
-                if expiry <= height {
-                    return Err(err("invalid_request", "no remaining expiry window"));
-                }
-                result.insert(id.clone(), json!([u32::from(height), u32::from(expiry)]));
-            }
-            Ok(json!({"late": late, "steps": result}))
-        }
-        _ => Err(err("invalid_request", "unknown ZIP 318 timing operation")),
-    }
-}
-
 /// Plans the migration of the Orchard notes `note_values` as of `tip_height`:
 /// the transfers (one canonical amount each, with its broadcast and expiry
 /// heights, in the shuffled order ZIP 318 asks for), and the preparation
@@ -166,8 +113,11 @@ pub fn plan_zip318_migration_json(request: &Value) -> Result<Value, BuildError> 
     if !request.is_object() {
         return Err(err("invalid_request", "request must be a JSON object"));
     }
+    if request.get("timing").is_some() {
+        return Err(err("invalid_request", "Unknown ZIP 318 operation"));
+    }
     if let Some(op) = request.get("engine") {
-        if ["timing", "fees", "rng_seed"]
+        if ["fees", "rng_seed"]
             .iter()
             .any(|field| request.get(field).is_some())
         {
@@ -178,19 +128,13 @@ pub fn plan_zip318_migration_json(request: &Value) -> Result<Value, BuildError> 
         }
     }
     if request.get("fees").is_some() {
-        if ["note_values", "timing", "rng_seed"]
+        if ["note_values", "rng_seed"]
             .iter()
             .any(|field| request.get(field).is_some())
         {
             return Err(err("invalid_request", "ambiguous fee request"));
         }
         return fees::quote(request);
-    }
-    if request.get("timing").is_some() {
-        if request.get("note_values").is_some() {
-            return Err(err("invalid_request", "ambiguous ZIP 318 request"));
-        }
-        return timing(request, &mut read_rng(request)?);
     }
     let network = read_network(request)?;
     let regtest_nu63 = super::staged_regtest::read_activation_height(request, network)?;
@@ -792,38 +736,12 @@ mod tests {
     }
 
     #[test]
-    fn anchor_uses_the_scanned_tip_and_never_the_newest_boundary() {
-        for i in 0..64 {
-            let mut request = json!({"timing": "anchor", "tip_height": 1439, "nu63_height": 40,
-                "funding_height": 100, "rng_seed": format!("{i:02x}").repeat(32)});
-            let draw = |r: &Value| plan_zip318_migration_json(r).unwrap()["boundary"].as_u64();
-            assert!(matches!(draw(&request), Some(720 | 864 | 1008 | 1152)));
-            request["funding_height"] = json!(1152);
-            assert_eq!(draw(&request), Some(1152));
-            request["funding_height"] = json!(1153);
-            assert_eq!(draw(&request), None);
-        }
-    }
-
-    #[test]
-    fn retries_keep_ids_and_use_the_distribution_for_each_kind() {
-        let mut rng = read_rng(&json!({"rng_seed": "07".repeat(32)})).unwrap();
-        let mut reference = read_rng(&json!({"rng_seed": "07".repeat(32)})).unwrap();
-        for _ in 0..128 {
-            let batch = timing(
-                &json!({"timing":"retry","tip_height": 1200,"nu7_height":1200,
-                "steps":{"2":true,"7":false}}),
-                &mut rng,
-            )
-            .unwrap();
-            for (id, delay) in [
-                ("2", SchedulingParams::ZIP_318.preparation_delay()),
-                ("7", SchedulingParams::ZIP_318.transfer_delay()),
-            ] {
-                let blocks = delay.draw(&mut reference);
-                assert_eq!(batch["steps"][id], json!([1200 + blocks * 3, 207360]));
-            }
-        }
+    fn a_timing_request_cannot_bypass_the_migration_engine() {
+        let request = json!({"timing": "expiry", "tip_height": 1439});
+        assert_eq!(
+            plan_zip318_migration_json(&request).unwrap_err().0,
+            "invalid_request"
+        );
     }
 
     #[test]
