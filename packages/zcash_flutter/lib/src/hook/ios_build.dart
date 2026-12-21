@@ -40,6 +40,7 @@ List<String> iosCargoBuildArguments({
   required bool release,
 }) => [
   'build',
+  '--locked',
   '--lib',
   ...productionWalletNativeFeatureProfile.cargoArguments,
   if (release) '--release',

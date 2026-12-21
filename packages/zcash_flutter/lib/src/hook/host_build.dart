@@ -64,6 +64,7 @@ List<String> hostCargoBuildArguments({
   required bool release,
 }) => [
   'build',
+  '--locked',
   '--lib',
   ...productionWalletNativeFeatureProfile.cargoArguments,
   if (release) '--release',

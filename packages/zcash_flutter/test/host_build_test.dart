@@ -81,6 +81,7 @@ void main() {
         release: true,
       ),
       containsAllInOrder([
+        '--locked',
         '--no-default-features',
         '--features',
         'ironwood-note-discovery,ironwood-tx-build,orchard-note-discovery,'

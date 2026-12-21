@@ -57,6 +57,7 @@ List<String> androidCargoBuildArguments({
   required bool release,
 }) => [
   'build',
+  '--locked',
   '--lib',
   ...productionWalletNativeFeatureProfile.cargoArguments,
   if (release) '--release',
