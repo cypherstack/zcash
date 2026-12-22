@@ -1,8 +1,37 @@
 # zcash_flutter
 
 `dart:ffi` bindings over the `zcash-ffi` crate (`native/zcash-ffi`): key
-derivation, compact-block scanning, transaction building and lightwalletd sync.
+derivation, an encrypted wallet database, payments and ZIP 318 migration.
 Re-exports `package:zcash`.
+
+A wallet is one encrypted file, librustzcash's `zcash_client_sqlite` over
+SQLCipher, which `accessWalletDatabase` creates, opens and drives. It keeps
+the notes, the witnesses and the transparent coins, chooses what a payment
+spends, and proves and signs it. The application reads the chain, with
+`LightwalletdClient` for instance, hands the database the compact blocks, and
+keeps the 32-byte key of the file in the platform's secure storage:
+
+```dart
+import 'dart:typed_data';
+
+import 'package:zcash_flutter/zcash_flutter.dart';
+
+Future<void> open(String path, Uint8List key, String fingerprint) async {
+  final wallet = await accessWalletDatabase({
+    'op': 'open',
+    'path': path,
+    'wallet': 'my-wallet',
+    'fingerprint': fingerprint,
+    'network': 'main',
+  }, key);
+  final handle = wallet['handle'];
+  print(await accessWalletDatabase({'op': 'info', 'handle': handle}));
+  await accessWalletDatabase({'op': 'close', 'handle': handle});
+}
+```
+
+`example/lib/device_check.dart` creates a store, initializes it with a viewing
+key and a birthday, and scans a block.
 
 The build hook compiles the crate with cargo as a code asset for the host,
 Android and iOS, so [rustup](https://rustup.rs) must be on `PATH`. The hook

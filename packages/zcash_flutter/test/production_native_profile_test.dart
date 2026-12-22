@@ -57,6 +57,57 @@ void main() {
     });
   }
 
+  test('what the library of 0.0.4 reports is not read as this one', () {
+    // The answer of zcash_ffi_capabilities in zcash_flutter 0.0.4, built
+    // with every feature.
+    const published = {
+      'capabilities': {
+        'unified_address_derivation': 'supported',
+        'transparent_address_derivation': 'supported',
+        'sapling_scan': 'supported',
+        'equihash_solver': 'supported',
+        'orchard_receiver_exposure': 'exposed',
+        'orchard_compact_block_parsing': 'parsedOnly',
+        'orchard_note_discovery': 'supported',
+        'transparent_transaction_build': 'supported',
+        'sapling_transaction_build': 'supported',
+        'orchard_transaction_build': 'supported',
+        'ironwood_note_discovery': 'supported',
+        'ironwood_transaction_build': 'supported',
+        'memo_read': 'supported',
+      },
+    };
+    expect(
+      () => NativeCapabilitySnapshot.fromJson(published),
+      throwsStateError,
+    );
+
+    // Without the keys this version does not know, it lacks what a wallet
+    // needs.
+    final known = NativeCapabilitySnapshot.fromJson({
+      'capabilities': {
+        for (final entry in published['capabilities']!.entries)
+          if (NativeCapability.fromJsonKey(entry.key) != null &&
+              entry.value != 'parsedOnly')
+            entry.key: entry.value,
+      },
+    });
+    expect(
+      () => requireProductionWalletNativeCapabilities(known),
+      throwsA(
+        isA<ZcashProductionNativeCapabilitiesException>().having(
+          (error) => error.missingCapabilities,
+          'missingCapabilities',
+          containsAll({
+            NativeCapability.encryptedWalletDb,
+            NativeCapability.zip318Engine,
+            NativeCapability.transparentInputDerivation,
+          }),
+        ),
+      ),
+    );
+  });
+
   test('the assertion reports every missing production capability', () {
     final capabilities = NativeCapabilitySnapshot({
       for (final capability
