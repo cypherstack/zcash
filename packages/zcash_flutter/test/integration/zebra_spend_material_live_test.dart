@@ -89,6 +89,10 @@ void main() {
         expect(signed['fee'], preview['fee']);
         expect(signed['change'], preview['change']);
         final txid = signed['txid'] as String;
+        Future<List<ZcashWalletSend>> sends() async =>
+            ZcashWalletSend.listFromJson(await db({'op': 'sends'}));
+        // It is listed from the moment its bytes may leave the wallet.
+        expect(await sends(), isEmpty);
         final delivery = {'op': 'delivery', 'txid': txid};
         final attempt = await db({
           ...delivery,
@@ -97,6 +101,7 @@ void main() {
           'migration': false,
           'retry': false,
         });
+        expect((await sends()).single.accepted, isFalse);
         final response = await zebra.client.sendRawTransaction(
           attempt['hex'] as String,
         );
@@ -106,6 +111,20 @@ void main() {
           'action': 'accepted',
           'attempt': attempt['attempt'],
         });
+        void check(ZcashWalletSend send) {
+          expect(send.txid, txid);
+          expect(send.accepted, isTrue);
+          expect(send.source, ZcashSendSource.ironwood);
+          expect(send.nullifiers, {note.nullifier});
+          expect(send.feeZatoshis, signed['fee']);
+          expect(send.createdHeight, tip);
+          expect(send.expiryHeight, tip + 41);
+          expect(send.payments.single.address, kIronwoodProofUnifiedAddress);
+          expect(send.payments.single.amountZatoshis, note.value ~/ 2);
+          expect(send.payments.single.memoHex, '616263');
+        }
+
+        check((await sends()).single);
         await zebra.mineAcceptedTransaction(txid);
         final height = await wallet.sync();
         final view = await db({'op': 'view'});
@@ -116,6 +135,8 @@ void main() {
         });
         final payment = (page['entries'] as List).cast<Map>().first;
         expect(payment['height'], height);
+        // Its history row keeps the recipient once it is mined.
+        check((await sends()).single);
         expect(payment['fee'], signed['fee']);
         expect(payment['spent'], note.value);
         final memos = await db({'op': 'memos', 'txid': txid, 'height': height});
