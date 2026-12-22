@@ -5,9 +5,6 @@ import 'dart:ffi';
 
 import 'package:ffi/ffi.dart';
 
-@Native<Int32 Function(Pointer<Utf8>)>(symbol: 'zcash_ffi_address_type')
-external int _zcashFfiAddressType(Pointer<Utf8> p0);
-
 @Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
   symbol: 'zcash_ffi_fund_regtest_wallet',
 )
@@ -20,19 +17,6 @@ external Pointer<Utf8> _zcashFfiPlanZip318Migration(Pointer<Utf8> p0);
 
 @Native<Pointer<Utf8> Function()>(symbol: 'zcash_ffi_capabilities')
 external Pointer<Utf8> _zcashFfiCapabilities();
-
-@Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_classify_transparent_address',
-)
-external Pointer<Utf8> _zcashFfiClassifyTransparentAddress(
-  Pointer<Utf8> p0,
-  Pointer<Utf8> p1,
-);
-
-@Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_classify_transparent_script',
-)
-external Pointer<Utf8> _zcashFfiClassifyTransparentScript(Pointer<Utf8> p0);
 
 @Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>(
   symbol: 'zcash_ffi_decode_address',
@@ -52,14 +36,6 @@ external Pointer<Utf8> _zcashFfiDecodeTransaction(
 
 @Native<Void Function(Pointer<Utf8>)>(symbol: 'zcash_ffi_free_string')
 external void _zcashFfiFreeString(Pointer<Utf8> p0);
-
-@Native<Bool Function(Pointer<Utf8>)>(symbol: 'zcash_ffi_is_shielded_address')
-external bool _zcashFfiIsShieldedAddress(Pointer<Utf8> p0);
-
-@Native<Bool Function(Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_is_transparent_address',
-)
-external bool _zcashFfiIsTransparentAddress(Pointer<Utf8> p0);
 
 @Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
   symbol: 'zcash_ffi_network_constants',
@@ -167,14 +143,6 @@ external Pointer<Utf8> _zcashFfiUfvkToAddress(
   int p2,
 );
 
-@Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_unified_address_receivers',
-)
-external Pointer<Utf8> _zcashFfiUnifiedAddressReceivers(
-  Pointer<Utf8> p0,
-  Pointer<Utf8> p1,
-);
-
 @Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>)>(
   symbol: 'zcash_ffi_validate_key',
 )
@@ -196,10 +164,6 @@ external Pointer<Utf8> walletDatabaseCall(
 );
 
 final Map<String, Pointer<Void> Function()> _addresses = {
-  'zcash_ffi_address_type': () =>
-      Native.addressOf<NativeFunction<Int32 Function(Pointer<Utf8>)>>(
-        _zcashFfiAddressType,
-      ).cast(),
   'zcash_ffi_fund_regtest_wallet': () =>
       Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
         _zcashFfiFundRegtestWallet,
@@ -211,15 +175,6 @@ final Map<String, Pointer<Void> Function()> _addresses = {
   'zcash_ffi_capabilities': () =>
       Native.addressOf<NativeFunction<Pointer<Utf8> Function()>>(
         _zcashFfiCapabilities,
-      ).cast(),
-  'zcash_ffi_classify_transparent_address': () =>
-      Native.addressOf<
-            NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>
-          >(_zcashFfiClassifyTransparentAddress)
-          .cast(),
-  'zcash_ffi_classify_transparent_script': () =>
-      Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        _zcashFfiClassifyTransparentScript,
       ).cast(),
   'zcash_ffi_decode_address': () =>
       Native.addressOf<
@@ -234,14 +189,6 @@ final Map<String, Pointer<Void> Function()> _addresses = {
   'zcash_ffi_free_string': () =>
       Native.addressOf<NativeFunction<Void Function(Pointer<Utf8>)>>(
         _zcashFfiFreeString,
-      ).cast(),
-  'zcash_ffi_is_shielded_address': () =>
-      Native.addressOf<NativeFunction<Bool Function(Pointer<Utf8>)>>(
-        _zcashFfiIsShieldedAddress,
-      ).cast(),
-  'zcash_ffi_is_transparent_address': () =>
-      Native.addressOf<NativeFunction<Bool Function(Pointer<Utf8>)>>(
-        _zcashFfiIsTransparentAddress,
       ).cast(),
   'zcash_ffi_network_constants': () =>
       Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
@@ -329,11 +276,6 @@ final Map<String, Pointer<Void> Function()> _addresses = {
               Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Uint32)
             >
           >(_zcashFfiUfvkToAddress)
-          .cast(),
-  'zcash_ffi_unified_address_receivers': () =>
-      Native.addressOf<
-            NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>
-          >(_zcashFfiUnifiedAddressReceivers)
           .cast(),
   'zcash_ffi_validate_key': () =>
       Native.addressOf<

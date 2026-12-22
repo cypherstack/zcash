@@ -62,27 +62,6 @@ fn decode_address_value(addr: &str, network: &CString) -> Value {
     result_value(zcash_ffi_decode_address(addr_c.as_ptr(), network.as_ptr()))
 }
 
-fn unified_address_receivers_value(addr: &str, network: &CString) -> Value {
-    let addr_c = cptr(addr);
-    result_value(zcash_ffi_unified_address_receivers(
-        addr_c.as_ptr(),
-        network.as_ptr(),
-    ))
-}
-
-fn transparent_address_classification_value(addr: &str, network: &CString) -> Value {
-    let addr_c = cptr(addr);
-    result_value(zcash_ffi_classify_transparent_address(
-        addr_c.as_ptr(),
-        network.as_ptr(),
-    ))
-}
-
-fn transparent_script_classification_value(script_hex: &str) -> Value {
-    let script_c = cptr(script_hex);
-    result_value(zcash_ffi_classify_transparent_script(script_c.as_ptr()))
-}
-
 fn network_constants_value(network: &CString) -> Value {
     result_value(zcash_ffi_network_constants(network.as_ptr()))
 }
@@ -329,23 +308,6 @@ fn seed_to_ufvk_rejects_unsupported_network_with_category() {
 }
 
 #[test]
-fn transparent_addr_classification() {
-    let addr = cptr("t1c8oqrzA1kYPdgVhfDNUZn3buAbk6rXxiX");
-    assert!(zcash_ffi_is_transparent_address(addr.as_ptr()));
-    assert!(!zcash_ffi_is_shielded_address(addr.as_ptr()));
-    assert_eq!(zcash_ffi_address_type(addr.as_ptr()), ADDR_TYPE_TRANSPARENT);
-}
-
-#[test]
-fn sapling_addr_classification() {
-    let addr =
-        cptr("zs1zt3mq96vp65l8ch54r78nc50ml68qsyg3pkteq8pn8sfgzakhgw4vqn6px5w08hrf2uzuam5kmj");
-    assert!(!zcash_ffi_is_transparent_address(addr.as_ptr()));
-    assert!(zcash_ffi_is_shielded_address(addr.as_ptr()));
-    assert_eq!(zcash_ffi_address_type(addr.as_ptr()), ADDR_TYPE_SAPLING);
-}
-
-#[test]
 fn decode_address_reports_structured_mainnet_transparent_metadata() {
     let main = cptr("main");
     let v = decode_address_value("t1c8oqrzA1kYPdgVhfDNUZn3buAbk6rXxiX", &main);
@@ -355,9 +317,7 @@ fn decode_address_reports_structured_mainnet_transparent_metadata() {
     assert_eq!(v["receiver_type"], "p2pkh");
     assert_eq!(v["pool"], "transparent");
     assert_eq!(v["receivers"]["transparent"], true);
-    assert_eq!(v["receivers"]["transparent_kind"], "p2pkh");
     assert_eq!(v["receivers"]["sapling"], false);
-    assert_eq!(v["receivers"]["total"], 1);
 }
 
 #[test]
@@ -369,7 +329,6 @@ fn decode_address_reports_structured_sapling_and_unified_metadata() {
     assert_eq!(sapling_v["receiver_type"], "sapling");
     assert_eq!(sapling_v["pool"], "sapling");
     assert_eq!(sapling_v["receivers"]["sapling"], true);
-    assert_eq!(sapling_v["receivers"]["total"], 1);
 
     let ufvk_str = account_ufvk(&main);
     let ua_value = ufvk_to_address_value(&ufvk_str, &main, 0);
@@ -381,7 +340,6 @@ fn decode_address_reports_structured_sapling_and_unified_metadata() {
     assert_eq!(ua_v["receivers"]["orchard"], true);
     assert_eq!(ua_v["receivers"]["sapling"], true);
     assert_eq!(ua_v["receivers"]["transparent"], true);
-    assert_eq!(ua_v["receivers"]["total"], 3);
 }
 
 #[test]
@@ -444,98 +402,6 @@ fn decode_address_rejects_wrong_network_and_malformed_without_echo() {
         cptr("devnet").as_ptr(),
     ));
     assert_eq!(unsupported_network["category"], "unsupported_network");
-}
-
-#[test]
-fn transparent_classification_reports_p2pkh_and_p2sh_addresses() {
-    let main = cptr("main");
-    let p2pkh =
-        transparent_address_classification_value("t1c8oqrzA1kYPdgVhfDNUZn3buAbk6rXxiX", &main);
-    assert_eq!(p2pkh[FFI_RESULT_STATUS_KEY], FFI_RESULT_OK_STATUS);
-    assert_eq!(p2pkh["network"], "mainnet");
-    assert_eq!(p2pkh["input_type"], "address");
-    assert_eq!(p2pkh["kind"], "p2pkh");
-    assert_eq!(p2pkh["pool"], "transparent");
-    assert_eq!(p2pkh["standard"], true);
-    assert_eq!(p2pkh["transparent"], true);
-    assert_eq!(p2pkh["script_size"], 25);
-
-    let p2sh_addr = ZcashAddress::from_transparent_p2sh(NetworkType::Main, [7; 20]).encode();
-    let p2sh = transparent_address_classification_value(&p2sh_addr, &main);
-    assert_eq!(p2sh[FFI_RESULT_STATUS_KEY], FFI_RESULT_OK_STATUS);
-    assert_eq!(p2sh["network"], "mainnet");
-    assert_eq!(p2sh["kind"], "p2sh");
-    assert_eq!(p2sh["script_size"], 23);
-    assert!(!p2sh.to_string().contains(&p2sh_addr));
-}
-
-#[test]
-fn transparent_classification_reports_standard_and_nonstandard_scripts() {
-    let p2pkh_script = hex::encode(
-        TransparentAddress::PublicKeyHash([4; 20])
-            .script()
-            .to_bytes(),
-    );
-    let p2pkh = transparent_script_classification_value(&p2pkh_script);
-    assert_eq!(p2pkh[FFI_RESULT_STATUS_KEY], FFI_RESULT_OK_STATUS);
-    assert_eq!(p2pkh.get("network"), None);
-    assert_eq!(p2pkh["input_type"], "script");
-    assert_eq!(p2pkh["kind"], "p2pkh");
-    assert_eq!(p2pkh["pool"], "transparent");
-    assert_eq!(p2pkh["standard"], true);
-    assert_eq!(p2pkh["script_size"], 25);
-    assert!(!p2pkh.to_string().contains(&p2pkh_script));
-
-    let p2sh_script = hex::encode(TransparentAddress::ScriptHash([7; 20]).script().to_bytes());
-    let p2sh = transparent_script_classification_value(&p2sh_script);
-    assert_eq!(p2sh["kind"], "p2sh");
-    assert_eq!(p2sh["script_size"], 23);
-
-    let non_standard = transparent_script_classification_value("6a");
-    assert_eq!(non_standard[FFI_RESULT_STATUS_KEY], FFI_RESULT_OK_STATUS);
-    assert_eq!(non_standard["kind"], "non_standard");
-    assert_eq!(non_standard["pool"], "unknown");
-    assert_eq!(non_standard["standard"], false);
-    assert_eq!(non_standard["transparent"], false);
-    assert_eq!(non_standard["script_size"], 1);
-}
-
-#[test]
-fn transparent_classification_rejects_bad_inputs_without_echo() {
-    let test = cptr("test");
-    let mainnet_addr = "t1c8oqrzA1kYPdgVhfDNUZn3buAbk6rXxiX";
-    let wrong_network = result_str(zcash_ffi_classify_transparent_address(
-        cptr(mainnet_addr).as_ptr(),
-        test.as_ptr(),
-    ));
-    let wrong_network_value: Value = serde_json::from_str(&wrong_network).unwrap();
-    assert_eq!(wrong_network_value["category"], "wrong_network");
-    assert!(!wrong_network.contains(mainnet_addr));
-
-    let malformed_addr = "not-a-transparent-address-with-user-input";
-    let malformed_addr_json = result_str(zcash_ffi_classify_transparent_address(
-        cptr(malformed_addr).as_ptr(),
-        test.as_ptr(),
-    ));
-    let malformed_addr_value: Value = serde_json::from_str(&malformed_addr_json).unwrap();
-    assert_eq!(malformed_addr_value["category"], "invalid_address");
-    assert!(!malformed_addr_json.contains(malformed_addr));
-
-    let malformed_script = "not-hex-user-input";
-    let malformed_script_json = result_str(zcash_ffi_classify_transparent_script(
-        cptr(malformed_script).as_ptr(),
-    ));
-    let malformed_script_value: Value = serde_json::from_str(&malformed_script_json).unwrap();
-    assert_eq!(malformed_script_value["category"], "invalid_hex");
-    assert!(!malformed_script_json.contains(malformed_script));
-
-    let invalid_script = "14";
-    let invalid_script_json = result_str(zcash_ffi_classify_transparent_script(
-        cptr(invalid_script).as_ptr(),
-    ));
-    let invalid_script_value: Value = serde_json::from_str(&invalid_script_json).unwrap();
-    assert_eq!(invalid_script_value["category"], "invalid_script");
-    assert!(!invalid_script_json.contains(invalid_script));
 }
 
 #[test]
@@ -625,101 +491,6 @@ fn network_constants_rejects_invalid_network_without_echo() {
 
     let null_value = result_value(zcash_ffi_network_constants(std::ptr::null()));
     assert_eq!(null_value["category"], "null_pointer");
-}
-
-#[test]
-fn unified_address_receivers_reports_kinds_and_counts() {
-    let main = cptr("main");
-    let ufvk_str = account_ufvk(&main);
-    let ua_value = ufvk_to_address_value(&ufvk_str, &main, 0);
-    let ua = ua_value["ua"].as_str().unwrap();
-
-    let inventory = unified_address_receivers_value(ua, &main);
-
-    assert_eq!(inventory[FFI_RESULT_STATUS_KEY], FFI_RESULT_OK_STATUS);
-    assert_eq!(inventory["network"], "mainnet");
-    assert_eq!(inventory["address_type"], "unified");
-    assert_eq!(inventory["receiver_count"], 3);
-    assert_eq!(inventory["counts"]["orchard"], 1);
-    assert_eq!(inventory["counts"]["sapling"], 1);
-    assert_eq!(inventory["counts"]["transparent"], 1);
-    assert_eq!(inventory["counts"]["p2pkh"], 1);
-    assert_eq!(inventory["counts"]["p2sh"], 0);
-    assert_eq!(inventory["counts"]["unknown"], 0);
-    assert_eq!(inventory["counts"]["total"], 3);
-
-    let receivers = inventory["receivers"].as_array().unwrap();
-    assert_eq!(receivers.len(), 3);
-    for (index, receiver) in receivers.iter().enumerate() {
-        assert_eq!(receiver["index"], index);
-    }
-    let kinds = receivers
-        .iter()
-        .map(|receiver| receiver["kind"].as_str().unwrap())
-        .collect::<Vec<_>>();
-    assert!(kinds.contains(&"orchard"));
-    assert!(kinds.contains(&"sapling"));
-    assert!(kinds.contains(&"p2pkh"));
-    let sapling = receivers
-        .iter()
-        .find(|receiver| receiver["kind"] == "sapling")
-        .unwrap();
-    assert!(sapling["address"].as_str().unwrap().starts_with("zs1"));
-    let transparent = receivers
-        .iter()
-        .find(|receiver| receiver["kind"] == "p2pkh")
-        .unwrap();
-    assert!(transparent["address"].as_str().unwrap().starts_with("t1"));
-    let orchard = receivers
-        .iter()
-        .find(|receiver| receiver["kind"] == "orchard")
-        .unwrap();
-    assert!(orchard["address"].is_null());
-    assert!(!inventory.to_string().contains(ua));
-    assert!(!inventory.to_string().contains(&ufvk_str));
-    assert!(!inventory.to_string().contains(TEST_SEED_HEX));
-}
-
-#[test]
-fn unified_address_receivers_rejects_non_ua_and_bad_inputs_without_echo() {
-    let main = cptr("main");
-    let test = cptr("test");
-    let sapling = "zs1zt3mq96vp65l8ch54r78nc50ml68qsyg3pkteq8pn8sfgzakhgw4vqn6px5w08hrf2uzuam5kmj";
-    let non_ua_json = result_str(zcash_ffi_unified_address_receivers(
-        cptr(sapling).as_ptr(),
-        main.as_ptr(),
-    ));
-    let non_ua: Value = serde_json::from_str(&non_ua_json).unwrap();
-    assert_eq!(non_ua[FFI_RESULT_STATUS_KEY], FFI_RESULT_ERROR_STATUS);
-    assert_eq!(non_ua["category"], "not_unified_address");
-    assert!(!non_ua_json.contains(sapling));
-
-    let ufvk_str = account_ufvk(&main);
-    let ua_value = ufvk_to_address_value(&ufvk_str, &main, 0);
-    let ua = ua_value["ua"].as_str().unwrap();
-    let wrong_network_json = result_str(zcash_ffi_unified_address_receivers(
-        cptr(ua).as_ptr(),
-        test.as_ptr(),
-    ));
-    let wrong_network: Value = serde_json::from_str(&wrong_network_json).unwrap();
-    assert_eq!(wrong_network["category"], "wrong_network");
-    assert!(!wrong_network_json.contains(ua));
-    assert!(!wrong_network_json.contains(&ufvk_str));
-
-    let malformed = "not-a-unified-address-with-user-input";
-    let malformed_json = result_str(zcash_ffi_unified_address_receivers(
-        cptr(malformed).as_ptr(),
-        main.as_ptr(),
-    ));
-    let malformed_value: Value = serde_json::from_str(&malformed_json).unwrap();
-    assert_eq!(malformed_value["category"], "invalid_address");
-    assert!(!malformed_json.contains(malformed));
-
-    let bad_network = result_value(zcash_ffi_unified_address_receivers(
-        cptr(ua).as_ptr(),
-        cptr("devnet").as_ptr(),
-    ));
-    assert_eq!(bad_network["category"], "unsupported_network");
 }
 
 #[test]
@@ -1716,29 +1487,23 @@ fn regtest_shielded_ua() -> String {
 }
 
 #[test]
-fn decode_reports_unified_revision_and_expiry() {
+fn decode_reports_unified_expiry() {
     let net = cptr("regtest");
     let r0 = regtest_shielded_ua();
     let r2 = regtest_ua_with_expiry(&r0, Some(1000), Some(1_900_000_000));
 
     let v = decode_address_value(&r0, &net);
     assert_eq!(v["status"], "ok", "{v}");
-    assert_eq!(v["unified_revision"], "r0");
     assert!(v["expiry_height"].is_null());
     assert!(v["expiry_time"].is_null());
 
-    for v in [
-        decode_address_value(&r2, &net),
-        unified_address_receivers_value(&r2, &net),
-    ] {
-        assert_eq!(v["status"], "ok", "{v}");
-        assert_eq!(v["unified_revision"], "r2");
-        assert_eq!(v["expiry_height"], 1000);
-        assert_eq!(v["expiry_time"], 1_900_000_000u64);
-    }
-    let inventory = unified_address_receivers_value(&r2, &net);
+    let v = decode_address_value(&r2, &net);
+    assert_eq!(v["status"], "ok", "{v}");
+    assert_eq!(v["expiry_height"], 1000);
+    assert_eq!(v["expiry_time"], 1_900_000_000u64);
     assert_eq!(
-        inventory["counts"]["total"], 2,
+        v["unified_receivers"].as_array().unwrap().len(),
+        2,
         "metadata is not a receiver"
     );
 
@@ -1748,7 +1513,6 @@ fn decode_reports_unified_revision_and_expiry() {
     };
     let sapling = Address::Sapling(Box::new(*ua.sapling().expect("sapling receiver")));
     let sapling = decode_address_value(&sapling.encode(&params), &net);
-    assert!(sapling["unified_revision"].is_null(), "{sapling}");
     assert!(sapling["expiry_height"].is_null());
 }
 

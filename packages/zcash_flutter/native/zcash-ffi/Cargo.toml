@@ -33,7 +33,6 @@ zcash_keys = { version = "0.18.1", features = ["sapling", "orchard", "transparen
 zcash_primitives = "0.32.1"
 zcash_address = "0.15.1"
 zcash_protocol = { version = "0.12.1", features = ["std", "local-consensus"] }
-zcash_script = "0.7.1"
 zcash_transparent = { version = "0.13.1", features = ["transparent-inputs"] }
 zip32 = "0.3"
 zip321 = "0.11"

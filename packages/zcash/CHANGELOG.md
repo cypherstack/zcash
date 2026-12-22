@@ -16,10 +16,14 @@
   addresses with librustzcash.
 - **Breaking:** what had no user is removed: `ProposalRequest`,
   `ProposalFeeRule`, `PrivacyPolicy`, `zcashMemoRefusalReason`,
-  `zatoshisToZecString`, `zatoshisToZecJsonValue` and
-  `zecJsonValueToZatoshis`.
+  `zatoshisToZecString`, `zatoshisToZecJsonValue`, `zecJsonValueToZatoshis`,
+  the `ZcashTransparentClassification` types, the `ZcashDiversifier` and
+  `ZcashDiversifiedAddressSet` types and `ZcashUnifiedAddressReceiverCounts`.
 - **Breaking:** `ProposalRecipient` has no `pool`: `resolveProposalOutput`
-  finds it from the address. `ProposalOutput` keeps the fields that are read.
+  finds it from the address. `ProposalOutput`, `ZcashAddressMetadata`,
+  `ZcashAddressReceiverPresence`, `ZcashUnifiedAddressReceiver` and
+  `ZcashUnifiedAddressReceiverInventory` keep the fields that are read.
+  `ProposalRoutingRefusal` loses `missingReceiverAddress` and `orchardClosed`.
 
 ## 0.0.11
 

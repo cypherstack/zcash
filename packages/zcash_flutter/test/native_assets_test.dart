@@ -78,20 +78,10 @@ void main() {
       expect(ufvk, startsWith('uviewtest'));
 
       final address = zcashNativeUfvkToAddress(ufvk: ufvk, network: 'regtest');
-      final diversifierSearch = zcashNativeUfvkToDiversifierSearch(
-        ufvk: ufvk,
-        network: 'regtest',
-        diversifierIndex: 1,
-      );
       final repeatedAddress = zcashNativeUfvkToAddress(
         ufvk: ufvk,
         network: 'test',
       );
-      expect(diversifierSearch.requestedIndex, 1);
-      expect(diversifierSearch.nextValidIndex, greaterThanOrEqualTo(1));
-      expect(diversifierSearch.receiverPresence.sapling, isTrue);
-      expect(diversifierSearch.addresses.ua, startsWith('uregtest'));
-      expect(diversifierSearch.addressEncoding, 'regtest');
       expect(address.addressEncoding, 'regtest');
       expect(repeatedAddress.addressEncoding, 'testnet');
       expect(address.ua, isNot(equals(repeatedAddress.ua)));

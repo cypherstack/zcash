@@ -13,7 +13,6 @@ void main() {
       zcashNativeDecodeTransaction,
       zcashNativeTransactionTxid,
       zcashNativeUfvkToAddress,
-      zcashNativeUfvkToDiversifierSearch,
       zcashNativeTransparentAddress,
       zcashNativeValidateKey,
       zcashNativeSeedToAccountUfvk,
@@ -24,7 +23,7 @@ void main() {
       fundRegtestWallet,
     ];
 
-    expect(surface, hasLength(15));
+    expect(surface, hasLength(14));
     expect(
       surface.toSet(),
       hasLength(surface.length),

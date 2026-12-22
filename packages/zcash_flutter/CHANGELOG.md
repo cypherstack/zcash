@@ -27,6 +27,20 @@
   transparent address and a parameter without `=`. A memo comes without the
   zeros that pad it. **Breaking:** `ZcashPaymentTarget` has no `other`, and
   `formatZcashUri` is removed.
+- `decodeNativeAddress` and `inventoryUnifiedAddressReceivers` read an address
+  with librustzcash's `zcash_keys`. A Sprout address, a Sapling or Orchard
+  receiver that is not a valid point and an address with a NUL character are
+  now refused. The inventory lists the receivers that a wallet can pay,
+  Orchard first, then Sapling, then transparent.
+- **Breaking:** `classifyAddress`, `AddressType`,
+  `classifyNativeTransparentAddress`, `classifyNativeTransparentScript`,
+  `deriveNativeDiversifierSearch` and `zcashNativeUfvkToDiversifierSearch`
+  are removed. The native library no longer exports
+  `zcash_ffi_unified_address_receivers`,
+  `zcash_ffi_classify_transparent_address`,
+  `zcash_ffi_classify_transparent_script`, `zcash_ffi_address_type`,
+  `zcash_ffi_is_transparent_address` and `zcash_ffi_is_shielded_address`:
+  `zcash_ffi_decode_address` answers for all of them.
 - `fundRegtestWallet` sends mined regtest coins to a shielded address, so
   that a live test has notes to spend. It works on regtest only.
 - The patched `zcash_client_sqlite` 0.24.0 is no longer vendored in the

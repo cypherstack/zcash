@@ -169,12 +169,6 @@ class ZcashFfiBindings {
           >('zcash_ffi_decode_address')
           .asFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>();
 
-  late final _unifiedAddressReceivers =
-      _symbol<
-            NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>
-          >('zcash_ffi_unified_address_receivers')
-          .asFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>();
-
   late final _decodeTransaction =
       _symbol<
             NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>
@@ -200,32 +194,6 @@ class ZcashFfiBindings {
       _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
         'zcash_ffi_plan_zip318_migration',
       ).asFunction<Pointer<Utf8> Function(Pointer<Utf8>)>();
-
-  late final _classifyTransparentAddress =
-      _symbol<
-            NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>
-          >('zcash_ffi_classify_transparent_address')
-          .asFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>();
-
-  late final _classifyTransparentScript =
-      _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        'zcash_ffi_classify_transparent_script',
-      ).asFunction<Pointer<Utf8> Function(Pointer<Utf8>)>();
-
-  late final _addressType =
-      _symbol<NativeFunction<Int32 Function(Pointer<Utf8>)>>(
-        'zcash_ffi_address_type',
-      ).asFunction<int Function(Pointer<Utf8>)>();
-
-  late final _isTransparentAddress =
-      _symbol<NativeFunction<Bool Function(Pointer<Utf8>)>>(
-        'zcash_ffi_is_transparent_address',
-      ).asFunction<bool Function(Pointer<Utf8>)>();
-
-  late final _isShieldedAddress =
-      _symbol<NativeFunction<Bool Function(Pointer<Utf8>)>>(
-        'zcash_ffi_is_shielded_address',
-      ).asFunction<bool Function(Pointer<Utf8>)>();
 
   late final _solveEquihash =
       _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Uint8>, IntPtr)>>(
@@ -436,64 +404,6 @@ class ZcashFfiBindings {
       return _takeString(_planZip318Migration(requestPtr));
     } finally {
       calloc.free(requestPtr);
-    }
-  }
-
-  String unifiedAddressReceivers(String addr, String network) {
-    final addrPtr = addr.toNativeUtf8();
-    final netPtr = network.toNativeUtf8();
-    try {
-      return _takeString(_unifiedAddressReceivers(addrPtr, netPtr));
-    } finally {
-      calloc.free(addrPtr);
-      calloc.free(netPtr);
-    }
-  }
-
-  String classifyTransparentAddress(String addr, String network) {
-    final addrPtr = addr.toNativeUtf8();
-    final netPtr = network.toNativeUtf8();
-    try {
-      return _takeString(_classifyTransparentAddress(addrPtr, netPtr));
-    } finally {
-      calloc.free(addrPtr);
-      calloc.free(netPtr);
-    }
-  }
-
-  String classifyTransparentScript(String scriptHex) {
-    final scriptPtr = scriptHex.toNativeUtf8();
-    try {
-      return _takeString(_classifyTransparentScript(scriptPtr));
-    } finally {
-      calloc.free(scriptPtr);
-    }
-  }
-
-  int addressType(String addr) {
-    final ptr = addr.toNativeUtf8();
-    try {
-      return _addressType(ptr);
-    } finally {
-      calloc.free(ptr);
-    }
-  }
-
-  bool isTransparentAddress(String addr) {
-    final ptr = addr.toNativeUtf8();
-    try {
-      return _isTransparentAddress(ptr);
-    } finally {
-      calloc.free(ptr);
-    }
-  }
-
-  bool isShieldedAddress(String addr) {
-    final ptr = addr.toNativeUtf8();
-    try {
-      return _isShieldedAddress(ptr);
-    } finally {
-      calloc.free(ptr);
     }
   }
 

@@ -28,8 +28,6 @@ const _expectedMainnetUa =
 // Unix time 1900000000.
 const _mainnetR2UaWithExpiry =
     'zu16a535yvr5k7dkpptjhxcf3f2w5hnwxgxt9assj6c2vec3hhxyl8re3t84kt9cgjxyat37hglc772w4qawz84h0hflhfpd4lnpnvr75qvray3ufkf2jjv2hn50229j5ytzv895ke3le4xg9lwwnduvkx26tammmrp4lp770yx4zj67xd4enzt3jvzrn02f25unn6salt4nz';
-const _p2pkhScriptHex = '76a914040404040404040404040404040404040404040488ac';
-const _p2shScriptHex = 'a914070707070707070707070707070707070707070787';
 
 bool get _libAvailable =>
     (Platform.environment['ZCASH_FFI_LIB'] ?? '').isNotEmpty;
@@ -89,33 +87,6 @@ void main() {
         );
         expect(ua.requestedIndex, 0);
         expect(address, ua.transparentAddress);
-      });
-
-      test('deriveNativeDiversifierSearch returns structured metadata', () {
-        final ufvkRaw = ZcashFfiBindings.instance.seedToAccountUfvk(
-          _seed,
-          'main',
-          0,
-        );
-        final ufvk =
-            (jsonDecode(ufvkRaw) as Map<String, dynamic>)['ufvk'] as String;
-
-        final result = deriveNativeDiversifierSearch(
-          ufvk: ufvk,
-          network: ZcashNetwork.mainnet,
-          diversifierIndex: 1,
-        );
-
-        expect(result.requestedIndex, 1);
-        expect(result.nextValidIndex, greaterThanOrEqualTo(1));
-        expect(result.skippedCount, result.nextValidIndex - 1);
-        expect(result.receiverPresence.orchard, isTrue);
-        expect(result.receiverPresence.sapling, isTrue);
-        expect(result.receiverPresence.transparent, isTrue);
-        expect(result.receiverPresence.total, 3);
-        expect(result.addresses.ua, startsWith('u'));
-        expect(result.addresses.saplingAddress, startsWith('zs'));
-        expect(result.addresses.transparentAddress, startsWith('t1'));
       });
 
       test(
@@ -273,22 +244,6 @@ void main() {
         expect(a1, isNot(equals(a2)));
       });
 
-      test('classifyAddress transparent', () {
-        expect(classifyAddress(_expectedMainnetTAddr), AddressType.transparent);
-      });
-
-      test('classifyAddress sapling', () {
-        expect(classifyAddress(_expectedMainnetSapling), AddressType.sapling);
-      });
-
-      test('classifyAddress unified', () {
-        expect(classifyAddress(_expectedMainnetUa), AddressType.unified);
-      });
-
-      test('classifyAddress unknown for garbage', () {
-        expect(classifyAddress('notanaddress'), AddressType.unknown);
-      });
-
       test('isValidAddress mainnet transparent', () {
         expect(
           isValidAddress(_expectedMainnetTAddr, ZcashNetwork.mainnet),
@@ -306,8 +261,6 @@ void main() {
         expect(metadata.receiverType, ZcashAddressReceiverType.p2pkh);
         expect(metadata.pool, ZcashAddressPool.transparent);
         expect(metadata.receivers.transparent, isTrue);
-        expect(metadata.receivers.transparentKind, 'p2pkh');
-        expect(metadata.receivers.total, 1);
       });
 
       test('decodeNativeAddress returns structured unified metadata', () {
@@ -322,7 +275,6 @@ void main() {
         expect(metadata.receivers.orchard, isTrue);
         expect(metadata.receivers.sapling, isTrue);
         expect(metadata.receivers.transparent, isTrue);
-        expect(metadata.receivers.total, 3);
       });
 
       test('decodeNativeAddress reports Revision 2 expiry metadata', () {
@@ -330,7 +282,6 @@ void main() {
           address: _expectedMainnetUa,
           network: ZcashNetwork.mainnet,
         );
-        expect(r0.unifiedRevision, 'r0');
         expect(r0.expiryHeight, isNull);
         expect(r0.expiryTime, isNull);
 
@@ -338,18 +289,17 @@ void main() {
           address: _mainnetR2UaWithExpiry,
           network: ZcashNetwork.mainnet,
         );
-        expect(r2.unifiedRevision, 'r2');
         expect(r2.expiryHeight, 3600000);
         expect(r2.expiryTime, 1900000000);
-        expect(r2.receivers.total, 2);
 
         final inventory = inventoryUnifiedAddressReceivers(
           address: _mainnetR2UaWithExpiry,
           network: ZcashNetwork.mainnet,
         );
-        expect(inventory.unifiedRevision, 'r2');
-        expect(inventory.expiryHeight, 3600000);
-        expect(inventory.receiverCount, 2);
+        expect(inventory.receivers.map((receiver) => receiver.kind), [
+          ZcashAddressReceiverType.orchard,
+          ZcashAddressReceiverType.sapling,
+        ]);
       });
 
       test('inventoryUnifiedAddressReceivers returns receiver kinds', () {
@@ -359,72 +309,11 @@ void main() {
         );
 
         expect(inventory.network, ZcashAddressNetwork.mainnet);
-        expect(inventory.receiverCount, 3);
-        expect(inventory.counts.orchard, 1);
-        expect(inventory.counts.sapling, 1);
-        expect(inventory.counts.transparent, 1);
-        expect(inventory.counts.p2pkh, 1);
-        expect(inventory.counts.unknown, 0);
-        expect(
-          inventory.receivers.map((receiver) => receiver.kind),
-          containsAll([
-            ZcashAddressReceiverType.orchard,
-            ZcashAddressReceiverType.sapling,
-            ZcashAddressReceiverType.p2pkh,
-          ]),
-        );
-      });
-
-      test('classifyNativeTransparentAddress returns p2pkh metadata', () {
-        final classification = classifyNativeTransparentAddress(
-          address: _expectedMainnetTAddr,
-          network: ZcashNetwork.mainnet,
-        );
-
-        expect(classification.network, ZcashAddressNetwork.mainnet);
-        expect(
-          classification.inputType,
-          ZcashTransparentClassificationInput.address,
-        );
-        expect(classification.kind, ZcashTransparentClassificationKind.p2pkh);
-        expect(classification.pool, ZcashAddressPool.transparent);
-        expect(classification.standard, isTrue);
-        expect(classification.transparent, isTrue);
-        expect(classification.scriptSize, 25);
-      });
-
-      test(
-        'classifyNativeTransparentScript returns p2pkh and p2sh metadata',
-        () {
-          final p2pkh = classifyNativeTransparentScript(
-            scriptHex: _p2pkhScriptHex,
-          );
-          expect(p2pkh.network, isNull);
-          expect(p2pkh.inputType, ZcashTransparentClassificationInput.script);
-          expect(p2pkh.kind, ZcashTransparentClassificationKind.p2pkh);
-          expect(p2pkh.pool, ZcashAddressPool.transparent);
-          expect(p2pkh.standard, isTrue);
-          expect(p2pkh.scriptSize, 25);
-
-          final p2sh = classifyNativeTransparentScript(
-            scriptHex: _p2shScriptHex,
-          );
-          expect(p2sh.kind, ZcashTransparentClassificationKind.p2sh);
-          expect(p2sh.scriptSize, 23);
-        },
-      );
-
-      test('classifyNativeTransparentScript reports non-standard scripts', () {
-        final classification = classifyNativeTransparentScript(scriptHex: '6a');
-
-        expect(
-          classification.kind,
-          ZcashTransparentClassificationKind.nonStandard,
-        );
-        expect(classification.pool, ZcashAddressPool.unknown);
-        expect(classification.standard, isFalse);
-        expect(classification.transparent, isFalse);
-        expect(classification.scriptSize, 1);
+        expect(inventory.receivers.map((receiver) => receiver.kind), [
+          ZcashAddressReceiverType.orchard,
+          ZcashAddressReceiverType.sapling,
+          ZcashAddressReceiverType.p2pkh,
+        ]);
       });
 
       test(
@@ -443,46 +332,6 @@ void main() {
                   contains('not_unified_address'),
                   isNot(contains(_expectedMainnetSapling)),
                 ),
-              ),
-            ),
-          );
-        },
-      );
-
-      test(
-        'classifyNativeTransparentAddress rejects wrong network without echo',
-        () {
-          expect(
-            () => classifyNativeTransparentAddress(
-              address: _expectedMainnetTAddr,
-              network: ZcashNetwork.testnet,
-            ),
-            throwsA(
-              isA<StateError>().having(
-                (error) => error.message,
-                'message',
-                allOf(
-                  contains('wrong_network'),
-                  isNot(contains(_expectedMainnetTAddr)),
-                ),
-              ),
-            ),
-          );
-        },
-      );
-
-      test(
-        'classifyNativeTransparentScript rejects malformed hex without echo',
-        () {
-          const scriptHex = 'not-hex-user-input';
-
-          expect(
-            () => classifyNativeTransparentScript(scriptHex: scriptHex),
-            throwsA(
-              isA<StateError>().having(
-                (error) => error.message,
-                'message',
-                allOf(contains('invalid_hex'), isNot(contains(scriptHex))),
               ),
             ),
           );
@@ -673,25 +522,6 @@ void main() {
         expect(decoded['category'], 'invalid_seed');
         expect(decoded['error'], contains('seed must be at least 32 bytes'));
         expect(raw, isNot(contains('000102')));
-      });
-
-      test('deriveNativeDiversifierSearch rejects out-of-range index', () {
-        expect(
-          () => deriveNativeDiversifierSearch(
-            ufvk: 'uviewtest-secret-that-must-not-leak',
-            network: ZcashNetwork.testnet,
-            diversifierIndex: -1,
-          ),
-          throwsRangeError,
-        );
-        expect(
-          () => deriveNativeDiversifierSearch(
-            ufvk: 'uviewtest-secret-that-must-not-leak',
-            network: ZcashNetwork.testnet,
-            diversifierIndex: 0x100000000,
-          ),
-          throwsRangeError,
-        );
       });
 
       test('different diversifier indices produce different UAs', () async {

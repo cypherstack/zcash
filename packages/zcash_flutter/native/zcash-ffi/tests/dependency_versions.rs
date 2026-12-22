@@ -7,7 +7,6 @@ const PINNED_UPSTREAM: &[(&str, &str)] = &[
     ("zcash_proofs", "0.32"),
     ("zcash_address", "0.15.1"),
     ("zcash_protocol", "0.12.1"),
-    ("zcash_script", "0.7.1"),
     ("zcash_transparent", "0.13.1"),
     ("zip32", "0.3"),
     ("equihash", "0.3"),

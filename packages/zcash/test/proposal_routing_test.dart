@@ -15,15 +15,10 @@ void main() {
     receiverType: ZcashAddressReceiverType.unified,
     pool: ZcashAddressPool.mixed,
     receivers: const ZcashAddressReceiverPresence(
-      sprout: false,
       orchard: true,
       sapling: true,
       transparent: true,
-      transparentKind: 'p2pkh',
-      unknown: 0,
-      total: 3,
     ),
-    unifiedRevision: expiryHeight == null && expiryTime == null ? 'r0' : 'r2',
     expiryHeight: expiryHeight,
     expiryTime: expiryTime,
   );
@@ -36,32 +31,15 @@ void main() {
         receivers ??
         const [
           ZcashUnifiedAddressReceiver(
-            index: 0,
             kind: ZcashAddressReceiverType.p2pkh,
-            pool: ZcashAddressPool.transparent,
             address: 'tmReceiver',
           ),
           ZcashUnifiedAddressReceiver(
-            index: 1,
             kind: ZcashAddressReceiverType.sapling,
-            pool: ZcashAddressPool.sapling,
             address: 'zregtestsaplingReceiver',
           ),
-          ZcashUnifiedAddressReceiver(
-            index: 2,
-            kind: ZcashAddressReceiverType.orchard,
-            pool: ZcashAddressPool.orchard,
-          ),
+          ZcashUnifiedAddressReceiver(kind: ZcashAddressReceiverType.orchard),
         ],
-    counts: const ZcashUnifiedAddressReceiverCounts(
-      orchard: 1,
-      sapling: 1,
-      transparent: 1,
-      p2pkh: 1,
-      p2sh: 0,
-      unknown: 0,
-      total: 3,
-    ),
   );
 
   group('Ironwood proposal routing', () {
@@ -91,16 +69,8 @@ void main() {
     test('treats unknown receiver items as absent and selects Orchard', () {
       final withUnknown = inventory(
         receivers: const [
-          ZcashUnifiedAddressReceiver(
-            index: 0,
-            kind: ZcashAddressReceiverType.unknown,
-            pool: ZcashAddressPool.unknown,
-          ),
-          ZcashUnifiedAddressReceiver(
-            index: 1,
-            kind: ZcashAddressReceiverType.orchard,
-            pool: ZcashAddressPool.orchard,
-          ),
+          ZcashUnifiedAddressReceiver(kind: ZcashAddressReceiverType.unknown),
+          ZcashUnifiedAddressReceiver(kind: ZcashAddressReceiverType.orchard),
         ],
       );
       final output = resolveProposalOutput(
@@ -170,13 +140,9 @@ void main() {
       receiverType: ZcashAddressReceiverType.p2pkh,
       pool: ZcashAddressPool.transparent,
       receivers: const ZcashAddressReceiverPresence(
-        sprout: false,
         orchard: false,
         sapling: false,
         transparent: true,
-        transparentKind: 'p2pkh',
-        unknown: 0,
-        total: 1,
       ),
     );
 
@@ -203,9 +169,7 @@ void main() {
       final transparentOnly = inventory(
         receivers: const [
           ZcashUnifiedAddressReceiver(
-            index: 0,
             kind: ZcashAddressReceiverType.p2pkh,
-            pool: ZcashAddressPool.transparent,
             address: transparent,
           ),
         ],
@@ -242,13 +206,9 @@ void main() {
           receiverType: ZcashAddressReceiverType.tex,
           pool: ZcashAddressPool.transparent,
           receivers: ZcashAddressReceiverPresence(
-            sprout: false,
             orchard: false,
             sapling: false,
             transparent: true,
-            transparentKind: 'tex',
-            unknown: 0,
-            total: 1,
           ),
         );
         expect(

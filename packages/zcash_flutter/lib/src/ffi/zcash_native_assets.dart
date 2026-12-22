@@ -301,26 +301,6 @@ ZcashNativeAddressSet zcashNativeUfvkToAddress({
   );
 }
 
-ZcashDiversifierSearchResult zcashNativeUfvkToDiversifierSearch({
-  required String ufvk,
-  required String network,
-  int diversifierIndex = 0,
-}) {
-  _checkUint32Index(diversifierIndex, 'diversifierIndex');
-  final raw = _callStringNetworkIndex(
-    value: ufvk,
-    network: network,
-    index: diversifierIndex,
-    call: _zcashFfiUfvkToAddress,
-  );
-  final json = parseNativeJsonObject(
-    raw,
-    context: 'ufvk_to_address',
-    redactSensitive: [ufvk],
-  );
-  return ZcashDiversifierSearchResult.fromJson(json);
-}
-
 String zcashNativeTransparentAddress({
   required String xpub,
   required String network,
@@ -344,6 +324,10 @@ ZcashAddressMetadata zcashNativeDecodeAddress({
   required String address,
   required String network,
 }) {
+  // The native string would end there.
+  if (address.contains('\x00')) {
+    throw const FormatException('address has a NUL character');
+  }
   final raw = _callStringNetwork(
     value: address,
     network: network,

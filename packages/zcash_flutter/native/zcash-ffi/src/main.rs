@@ -81,9 +81,10 @@ fn main() {
     ];
     for (addr, label) in test_addrs {
         let c = CString::new(addr).unwrap();
-        let t = zcash_ffi::zcash_ffi_address_type(c.as_ptr());
-        let is_t = zcash_ffi::zcash_ffi_is_transparent_address(c.as_ptr());
-        let is_s = zcash_ffi::zcash_ffi_is_shielded_address(c.as_ptr());
-        println!("  {label:<12}: type={t} transparent={is_t} shielded={is_s}");
+        let decoded = call(zcash_ffi::zcash_ffi_decode_address(
+            c.as_ptr(),
+            net_c.as_ptr(),
+        ));
+        println!("  {label:<12}: {decoded}");
     }
 }

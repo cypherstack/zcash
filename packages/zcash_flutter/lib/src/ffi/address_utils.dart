@@ -19,20 +19,6 @@ enum ZcashNetwork {
   String get _ffiParam => ffiLabel;
 }
 
-enum AddressType {
-  unknown,
-  transparent,
-  sapling,
-  unified;
-
-  static AddressType fromInt(int v) => switch (v) {
-    1 => transparent,
-    2 => sapling,
-    3 => unified,
-    _ => unknown,
-  };
-}
-
 class UnifiedAddressSet {
   final String ua;
 
@@ -139,23 +125,6 @@ Future<UnifiedAddressSet> deriveAddress({
       context: 'ufvk_to_address/DynamicLibrary',
     ),
   );
-}
-
-ZcashDiversifierSearchResult deriveNativeDiversifierSearch({
-  required String ufvk,
-  required ZcashNetwork network,
-  int diversifierIndex = 0,
-  ZcashFfiBindings? bindings,
-}) {
-  _checkUint32Index(diversifierIndex, 'diversifierIndex');
-  final ffi = bindings ?? ZcashFfiBindings.instance;
-  final raw = ffi.ufvkToAddress(ufvk, network._ffiParam, diversifierIndex);
-  final json = parseNativeJsonObject(
-    raw,
-    context: 'ufvk_to_address/DynamicLibrary',
-    redactSensitive: [ufvk],
-  );
-  return ZcashDiversifierSearchResult.fromJson(json);
 }
 
 ZcashAccountMetadata deriveNativeAccountMetadata({
@@ -315,67 +284,52 @@ bool isValidAddress(String addr, ZcashNetwork network) {
   }
 }
 
-AddressType classifyAddress(String addr) {
-  return AddressType.fromInt(ZcashFfiBindings.instance.addressType(addr));
-}
-
+/// What [address] is, as librustzcash's `zcash_keys` reads it. Throws for an
+/// address of another network, for a Sprout one and for what is no address.
 ZcashAddressMetadata decodeNativeAddress({
   required String address,
   required ZcashNetwork network,
   ZcashFfiBindings? bindings,
-}) {
-  final ffi = bindings ?? ZcashFfiBindings.instance;
-  final raw = ffi.decodeAddress(address, network._ffiParam);
-  final json = parseNativeJsonObject(
-    raw,
-    context: 'decode_address/DynamicLibrary',
-    redactSensitive: [address],
-  );
-  return ZcashAddressMetadata.fromJson(json);
-}
+}) => ZcashAddressMetadata.fromJson(_decode(address, network, bindings));
 
 ZcashUnifiedAddressReceiverInventory inventoryUnifiedAddressReceivers({
   required String address,
   required ZcashNetwork network,
   ZcashFfiBindings? bindings,
 }) {
-  final ffi = bindings ?? ZcashFfiBindings.instance;
-  final raw = ffi.unifiedAddressReceivers(address, network._ffiParam);
-  final json = parseNativeJsonObject(
-    raw,
-    context: 'unified_address_receivers/DynamicLibrary',
-    redactSensitive: [address],
+  final json = _decode(address, network, bindings);
+  final receivers = json['unified_receivers'] as List<Object?>?;
+  if (receivers == null) {
+    throw StateError(
+      '[not_unified_address] the address is not a Unified Address',
+    );
+  }
+  return ZcashUnifiedAddressReceiverInventory(
+    network: ZcashAddressNetwork.fromJson(json['network']! as String),
+    receivers: [
+      for (final receiver in receivers.cast<Map<String, Object?>>())
+        ZcashUnifiedAddressReceiver.fromJson(receiver),
+    ],
   );
-  return ZcashUnifiedAddressReceiverInventory.fromJson(json);
 }
 
-ZcashTransparentClassification classifyNativeTransparentAddress({
-  required String address,
-  required ZcashNetwork network,
+Map<String, Object?> _decode(
+  String address,
+  ZcashNetwork network,
   ZcashFfiBindings? bindings,
-}) {
-  final ffi = bindings ?? ZcashFfiBindings.instance;
-  final raw = ffi.classifyTransparentAddress(address, network._ffiParam);
-  final json = parseNativeJsonObject(
-    raw,
-    context: 'classify_transparent_address/DynamicLibrary',
+) {
+  // The native string would end there.
+  if (address.contains('\x00')) {
+    throw const FormatException('address has a NUL character');
+  }
+  return parseNativeJsonObject(
+    (bindings ?? ZcashFfiBindings.instance).decodeAddress(
+      address,
+      network._ffiParam,
+    ),
+    context: 'decode_address/DynamicLibrary',
     redactSensitive: [address],
   );
-  return ZcashTransparentClassification.fromJson(json);
-}
-
-ZcashTransparentClassification classifyNativeTransparentScript({
-  required String scriptHex,
-  ZcashFfiBindings? bindings,
-}) {
-  final ffi = bindings ?? ZcashFfiBindings.instance;
-  final raw = ffi.classifyTransparentScript(scriptHex);
-  final json = parseNativeJsonObject(
-    raw,
-    context: 'classify_transparent_script/DynamicLibrary',
-    redactSensitive: [scriptHex],
-  );
-  return ZcashTransparentClassification.fromJson(json);
 }
 
 ZcashTransactionSummary decodeNativeTransaction({

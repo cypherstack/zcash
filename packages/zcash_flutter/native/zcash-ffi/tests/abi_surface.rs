@@ -1,16 +1,11 @@
 const LIB_RS: &str = include_str!("../src/lib.rs");
 
 const EXPECTED_SYMBOLS: &[&str] = &[
-    "zcash_ffi_address_type",
     "zcash_ffi_capabilities",
-    "zcash_ffi_classify_transparent_address",
-    "zcash_ffi_classify_transparent_script",
     "zcash_ffi_decode_address",
     "zcash_ffi_decode_transaction",
     "zcash_ffi_free_string",
     "zcash_ffi_fund_regtest_wallet",
-    "zcash_ffi_is_shielded_address",
-    "zcash_ffi_is_transparent_address",
     "zcash_ffi_mnemonic_from_entropy",
     "zcash_ffi_mnemonic_to_seed",
     "zcash_ffi_network_constants",
@@ -26,7 +21,6 @@ const EXPECTED_SYMBOLS: &[&str] = &[
     "zcash_ffi_transparent_address",
     "zcash_ffi_transparent_address_from_ivk",
     "zcash_ffi_ufvk_to_address",
-    "zcash_ffi_unified_address_receivers",
     "zcash_ffi_validate_key",
     "zcash_ffi_version",
     "zcash_ffi_wallet_db",
