@@ -29,7 +29,6 @@ export 'src/models/sapling_notes.dart';
 export 'src/models/orchard_notes.dart';
 export 'src/models/account_balance.dart';
 export 'src/models/note_store.dart';
-export 'src/models/note_memo.dart';
 export 'src/models/transparent_coins.dart';
 export 'src/models/transparent_state.dart';
 export 'src/models/transparent_sync.dart';

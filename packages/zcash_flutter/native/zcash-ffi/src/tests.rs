@@ -198,8 +198,7 @@ fn string_returning_exports_can_be_called_repeatedly_after_free() {
 
     for _ in 0..3 {
         assert!(result_str(zcash_ffi_version()).contains('.'));
-        let capability_value = result_value(zcash_ffi_capabilities());
-        assert_eq!(capability_value["capabilities"]["memo_read"], "supported");
+        result_value(zcash_ffi_capabilities());
 
         let constants_value = result_value(zcash_ffi_network_constants(test.as_ptr()));
         assert_eq!(constants_value["network"], "testnet");
@@ -1683,172 +1682,6 @@ fn the_test_seed_owns_the_live_proof_miner_address() {
     );
 }
 
-fn read_memo_value(request: &str) -> Value {
-    let c = cptr(request);
-    result_value(zcash_ffi_read_note_memo(c.as_ptr()))
-}
-
-#[test]
-fn read_note_memo_refuses_an_unknown_envelope_version() {
-    let ufvk = account_ufvk(&cptr("regtest"));
-    let (tx_hex, _) = build_v5_tx_hex(1, 1);
-    let v = read_memo_value(&format!(
-        r#"{{"memo_read_version":999,"network":"regtest","transaction":"{tx_hex}",
-                 "pool":"sapling","output_index":0,"ufvk":"{ufvk}"}}"#
-    ));
-    assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "unsupported_memo_read_version");
-}
-
-#[test]
-fn read_note_memo_refuses_an_unknown_pool_without_echoing_it() {
-    let ufvk = account_ufvk(&cptr("regtest"));
-    let (tx_hex, _) = build_v5_tx_hex(1, 1);
-    let v = read_memo_value(&format!(
-        r#"{{"memo_read_version":1,"network":"regtest","transaction":"{tx_hex}",
-                 "pool":"sprout","output_index":0,"ufvk":"{ufvk}"}}"#
-    ));
-    assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "invalid_pool");
-    assert!(
-        !v.to_string().contains("sprout"),
-        "a failure path reports what was expected, not what it was handed"
-    );
-}
-
-#[test]
-fn read_note_memo_refuses_a_malformed_transaction() {
-    let ufvk = account_ufvk(&cptr("regtest"));
-    let v = read_memo_value(&format!(
-        r#"{{"memo_read_version":1,"network":"regtest","transaction":"zz",
-                 "pool":"sapling","output_index":0,"ufvk":"{ufvk}"}}"#
-    ));
-    assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "invalid_transaction");
-}
-
-#[test]
-fn read_note_memo_never_echoes_the_viewing_key() {
-    let ufvk = account_ufvk(&cptr("regtest"));
-    let (tx_hex, _) = build_v5_tx_hex(1, 1);
-    let refused = read_memo_value(&format!(
-        r#"{{"memo_read_version":1,"network":"regtest","transaction":"nothex",
-                 "pool":"sapling","output_index":0,"ufvk":"{ufvk}"}}"#
-    ));
-    assert!(!refused.to_string().contains(&ufvk));
-
-    let ok = read_memo_value(&format!(
-        r#"{{"memo_read_version":1,"network":"regtest","transaction":"{tx_hex}",
-                 "pool":"sapling","output_index":0,"ufvk":"{ufvk}"}}"#
-    ));
-    assert!(!ok.to_string().contains(&ufvk));
-}
-
-#[test]
-fn read_note_memo_reports_not_for_this_key_rather_than_an_error() {
-    let ufvk = account_ufvk(&cptr("regtest"));
-    let (tx_hex, _) = build_v5_tx_hex(1, 1);
-    for pool in ["sapling", "orchard", "ironwood"] {
-        let v = read_memo_value(&format!(
-            r#"{{"memo_read_version":1,"network":"regtest","transaction":"{tx_hex}",
-                     "pool":"{pool}","output_index":0,"ufvk":"{ufvk}"}}"#
-        ));
-        assert_eq!(v["status"], "ok", "{v}");
-        assert_eq!(v["outcome"], "not_for_this_key");
-        assert_eq!(v["pool"], pool);
-        assert!(v["memo"].is_null());
-        assert!(
-            v.get("value_zatoshis").is_none(),
-            "a note that was not decrypted has no value to report"
-        );
-    }
-}
-
-#[test]
-fn read_note_memo_refuses_an_invalid_ufvk() {
-    let (tx_hex, _) = build_v5_tx_hex(1, 1);
-    let v = read_memo_value(&format!(
-        r#"{{"memo_read_version":1,"network":"regtest","transaction":"{tx_hex}",
-                 "pool":"sapling","output_index":0,"ufvk":"uview1notakey"}}"#
-    ));
-    assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "invalid_ufvk");
-}
-
-fn read_transaction_memos_value(request: &str) -> Value {
-    let c = cptr(request);
-    result_value(zcash_ffi_read_transaction_memos(c.as_ptr()))
-}
-
-#[test]
-fn read_transaction_memos_refuses_what_read_note_memo_refuses() {
-    let ufvk = account_ufvk(&cptr("regtest"));
-    let (tx_hex, _) = build_v5_tx_hex(1, 1);
-    for (request, category) in [
-        (
-            format!(
-                r#"{{"memo_read_version":999,"network":"regtest","transaction":"{tx_hex}",
-                     "ufvk":"{ufvk}"}}"#
-            ),
-            "unsupported_memo_read_version",
-        ),
-        (
-            format!(
-                r#"{{"memo_read_version":1,"network":"regtest","transaction":"zz","ufvk":"{ufvk}"}}"#
-            ),
-            "invalid_transaction",
-        ),
-        (
-            format!(
-                r#"{{"memo_read_version":1,"network":"regtest","transaction":"{tx_hex}",
-                     "ufvk":"uview1notakey"}}"#
-            ),
-            "invalid_ufvk",
-        ),
-        (
-            format!(
-                r#"{{"memo_read_version":1,"network":"main","transaction":"{tx_hex}",
-                     "ufvk":"{ufvk}","regtest_nu63_activation_height":1}}"#
-            ),
-            "unsupported_activation_override",
-        ),
-        ("[]".to_owned(), "invalid_request"),
-    ] {
-        let v = read_transaction_memos_value(&request);
-        assert_eq!(v["status"], "error", "{v}");
-        assert_eq!(v["category"], category, "{v}");
-        assert!(!v.to_string().contains(&ufvk), "{v}");
-    }
-    let null = result_value(zcash_ffi_read_transaction_memos(std::ptr::null()));
-    assert_eq!(null["category"], "null_pointer");
-}
-
-#[test]
-fn read_transaction_memos_gives_no_outputs_for_a_key_they_are_not_for() {
-    let ufvk = account_ufvk(&cptr("regtest"));
-    let (tx_hex, _) = build_v5_tx_hex(1, 1);
-    let v = read_transaction_memos_value(&format!(
-        r#"{{"memo_read_version":1,"network":"regtest","transaction":"{tx_hex}",
-             "ufvk":"{ufvk}"}}"#
-    ));
-    assert_eq!(v["status"], "ok", "{v}");
-    assert_eq!(v["outputs"], serde_json::json!([]));
-}
-
-#[cfg(feature = "ironwood-tx-build")]
-fn decrypted_memos(pool: &str, tx_hex: &str, ufvk: &str, upto: usize, extra: &str) -> Vec<Value> {
-    (0..upto)
-        .map(|index| {
-            read_memo_value(&format!(
-                r#"{{"memo_read_version":1,"network":"regtest","transaction":"{tx_hex}",
-                         "pool":"{pool}","output_index":{index},"ufvk":"{ufvk}"{extra}}}"#
-            ))
-        })
-        .inspect(|v| assert_eq!(v["status"], "ok", "{v}"))
-        .filter(|v| v["outcome"] == "decrypted")
-        .collect()
-}
-
 /// Re-encodes a regtest UA's shielded receivers with ZIP 316 Revision 2 expiry metadata.
 fn regtest_ua_with_expiry(ua: &str, height: Option<u32>, time: Option<u64>) -> String {
     let params = staged_regtest::params(None);
@@ -2018,13 +1851,29 @@ mod funded {
             assert_eq!(decoded[pool]["actions"], 2);
             assert_eq!(decoded[other]["present"], false);
 
-            let extra = format!(r#","regtest_nu63_activation_height":{activation}"#);
-            let ufvk = account_ufvk(&cptr("regtest"));
-            let received = decrypted_memos(pool, tx_hex, &ufvk, 2, &extra);
+            let tx = read_full_transaction(&hex::decode(tx_hex).unwrap()).unwrap();
+            let params = staged_regtest::params(Some(activation));
+            let usk = UnifiedSpendingKey::from_seed(
+                &params,
+                &hex::decode(TEST_SEED_HEX).unwrap(),
+                AccountId::ZERO,
+            )
+            .unwrap();
+            let keys = std::collections::HashMap::from([(0, usk.to_unified_full_viewing_key())]);
+            let found = zcash_client_backend::decrypt_transaction(
+                &params,
+                Some(10.into()),
+                None,
+                &tx,
+                &keys,
+            );
+            let received = match pool {
+                "orchard" => found.orchard_outputs(),
+                _ => found.ironwood_outputs(),
+            };
             assert_eq!(received.len(), 1);
-            assert_eq!(received[0]["value_zatoshis"], 80000);
-            assert_eq!(received[0]["is_empty_memo"], true);
-            assert!(received[0]["memo"].is_null());
+            assert_eq!(received[0].note().0.value().inner(), 80000);
+            assert_eq!(received[0].memo(), &MemoBytes::empty());
         }
     }
 
@@ -2083,74 +1932,6 @@ mod funded {
         assert_eq!(fund(&request)["category"], "insufficient_funds");
         let null = result_value(zcash_ffi_fund_regtest_wallet(std::ptr::null()));
         assert_eq!(null["category"], "null_pointer");
-    }
-
-    #[test]
-    fn a_memo_is_read_from_the_pool_that_holds_it() {
-        let ufvk = account_ufvk(&cptr("regtest"));
-        let to = test_fvk().address_at(0u32, Scope::External);
-        for (params, pool, other) in [
-            (staged_regtest::params(None), "orchard", "ironwood"),
-            (staged_regtest::params(Some(1)), "ironwood", "orchard"),
-        ] {
-            let tx = to_hex(&transaction(params, &[payment(to, 80000, b"a note")]));
-            let mine = decrypted_memos(pool, &tx, &ufvk, 2, "");
-            assert_eq!(mine.len(), 1, "the padding is not for this key: {mine:?}");
-            assert_eq!(mine[0]["memo"], hex::encode(b"a note"));
-            assert_eq!(mine[0]["is_empty_memo"], false);
-            assert_eq!(mine[0]["value_zatoshis"], 80000);
-            assert!(!mine[0].to_string().contains(&ufvk));
-            assert!(decrypted_memos(other, &tx, &ufvk, 2, "").is_empty());
-        }
-    }
-
-    #[test]
-    fn one_read_gives_the_sender_its_payment_and_its_change() {
-        let sender = test_fvk();
-        let recipient = orchard_fvk([0x40; 64]).address_at(0u32, Scope::External);
-        let mut paid = payment(recipient, 60000, b"Hello");
-        paid.ovk = Some(sender.to_ovk(Scope::External));
-        let mut change = payment(sender.address_at(0u32, Scope::Internal), 20000, b"");
-        change.memo = MemoBytes::empty();
-        change.ovk = Some(sender.to_ovk(Scope::Internal));
-        let tx = to_hex(&transaction(
-            staged_regtest::params(Some(1)),
-            &[paid, change],
-        ));
-
-        let ufvk = account_ufvk(&cptr("regtest"));
-        let all = read_transaction_memos_value(
-            &json!({"memo_read_version": 1, "network": "regtest", "transaction": tx,
-                    "ufvk": ufvk, "regtest_nu63_activation_height": 1})
-            .to_string(),
-        );
-        assert_eq!(all["status"], "ok", "{all}");
-        let outputs = all["outputs"].as_array().unwrap();
-        assert_eq!(outputs.len(), 2, "{all}");
-        assert!(outputs[0]["output_index"].as_u64() < outputs[1]["output_index"].as_u64());
-        let of = |value: u64| {
-            outputs
-                .iter()
-                .find(|o| o["value_zatoshis"] == value)
-                .unwrap()
-        };
-        assert_eq!(of(60000)["memo"], hex::encode(b"Hello"));
-        assert_eq!(of(20000)["is_empty_memo"], true);
-
-        // Each is what the read of that one output gives.
-        for output in outputs {
-            let mut one = read_memo_value(
-                &json!({"memo_read_version": 1, "network": "regtest", "transaction": tx,
-                        "pool": "ironwood", "output_index": output["output_index"],
-                        "ufvk": ufvk, "regtest_nu63_activation_height": 1})
-                .to_string(),
-            );
-            let envelope = one.as_object_mut().unwrap();
-            envelope.remove("status");
-            envelope.remove("ffi_result_version");
-            assert_eq!(*output, one);
-        }
-        assert!(!all.to_string().contains(&ufvk));
     }
 
     #[test]

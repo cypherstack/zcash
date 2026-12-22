@@ -5,6 +5,9 @@
   `IronwoodFeeQuote` and `OrchardBuildResult`. The wallet database builds
   every payment.
 - **Breaking:** `NativeCapability.orchardTransactionBuild` is removed.
+- **Breaking:** `ZcashNoteMemo`, `ZcashMemoPool` and
+  `NativeCapability.memoRead` are removed with the standalone memo readers of
+  `zcash_flutter`. The wallet database reads memos.
 
 ## 0.0.11
 

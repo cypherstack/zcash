@@ -5,7 +5,6 @@ export 'package:zcash/zcash.dart';
 export 'src/ffi/address_utils.dart';
 export 'src/ffi/consensus_utils.dart';
 export 'src/ffi/mnemonic.dart';
-export 'src/ffi/note_memo_read.dart';
 export 'src/ffi/regtest_fund.dart';
 export 'src/ffi/mining_utils.dart';
 export 'src/ffi/wallet_db.dart';

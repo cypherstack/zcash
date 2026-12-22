@@ -63,7 +63,6 @@ pub extern "C" fn zcash_ffi_capabilities() -> *mut c_char {
                 "zip318_engine": IRONWOOD_TX_BUILD_STATUS,
                 "encrypted_wallet_db": IRONWOOD_TX_BUILD_STATUS,
                 "transaction_rules": IRONWOOD_TX_BUILD_STATUS,
-                "memo_read": "supported",
             }
         }))
     })
@@ -190,14 +189,6 @@ fn network_type_label(net: NetworkType) -> &'static str {
         NetworkType::Main => "mainnet",
         NetworkType::Test => "testnet",
         NetworkType::Regtest => "regtest",
-    }
-}
-
-fn normalize_ufvk(raw: &str) -> String {
-    let trimmed = raw.trim();
-    match trimmed.find('|') {
-        Some(idx) => trimmed[..idx].to_string(),
-        None => trimmed.to_string(),
     }
 }
 
@@ -2267,52 +2258,6 @@ pub extern "C" fn zcash_ffi_transaction_txid(tx_hex_ptr: *const c_char) -> *mut 
     })
 }
 
-/// `mined_height` selects ZIP 212 enforcement and should be given for a mined transaction.
-#[no_mangle]
-pub extern "C" fn zcash_ffi_read_note_memo(request_ptr: *const c_char) -> *mut c_char {
-    ffi_guard(panic_json, || {
-        let request = match c_str_to_str(request_ptr) {
-            Ok(s) => s,
-            Err(FfiStringError::Null) => return json_err("null_pointer", "null request pointer"),
-            Err(FfiStringError::MalformedUtf8) => {
-                return json_err("malformed_utf8", "request is not valid UTF-8")
-            }
-        };
-        let value: Value = match serde_json::from_str(request) {
-            Ok(v) => v,
-            Err(_) => return json_err("invalid_json", "request is not valid JSON"),
-        };
-        match memo_read::read_note_memo_json(&value) {
-            Ok(v) => json_success(v),
-            Err((category, message)) => json_err(&category, &message),
-        }
-    })
-}
-
-/// Every output of a transaction that the key opens, with its memo, from one
-/// decryption. Takes the request of [zcash_ffi_read_note_memo] without
-/// `pool` and `output_index`.
-#[no_mangle]
-pub extern "C" fn zcash_ffi_read_transaction_memos(request_ptr: *const c_char) -> *mut c_char {
-    ffi_guard(panic_json, || {
-        let request = match c_str_to_str(request_ptr) {
-            Ok(s) => s,
-            Err(FfiStringError::Null) => return json_err("null_pointer", "null request pointer"),
-            Err(FfiStringError::MalformedUtf8) => {
-                return json_err("malformed_utf8", "request is not valid UTF-8")
-            }
-        };
-        let value: Value = match serde_json::from_str(request) {
-            Ok(v) => v,
-            Err(_) => return json_err("invalid_json", "request is not valid JSON"),
-        };
-        match memo_read::read_transaction_memos_json(&value) {
-            Ok(v) => json_success(v),
-            Err((category, message)) => json_err(&category, &message),
-        }
-    })
-}
-
 #[no_mangle]
 pub extern "C" fn zcash_ffi_plan_zip318_migration(request_ptr: *const c_char) -> *mut c_char {
     ffi_guard(panic_json, || {
@@ -2388,8 +2333,6 @@ mod prover_shims;
 
 /// Regtest with a movable NU6.3 height, so pre-activation Orchard notes can exist (ZIP 258).
 mod staged_regtest;
-
-mod memo_read;
 
 #[cfg(feature = "ironwood-tx-build")]
 mod regtest_fund;

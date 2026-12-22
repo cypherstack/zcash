@@ -31,8 +31,9 @@ use zcash_client_sqlite::{
     wallet::init::{WalletMigrationError, WalletMigrator},
     WalletDb,
 };
-use zcash_protocol::consensus::BlockHeight;
+use zcash_primitives::transaction::Transaction;
 use zcash_protocol::consensus::NetworkUpgrade;
+use zcash_protocol::consensus::{BlockHeight, BranchId};
 use zcash_protocol::consensus::{MainNetwork, NetworkType, Parameters, TestNetwork};
 
 pub(crate) fn confirmations() -> zcash_client_backend::data_api::wallet::ConfirmationsPolicy {
@@ -682,6 +683,16 @@ fn update_projection(
     }
 }
 
+/// A whole transaction of the block at `height`, which decides its branch.
+fn read_mined(params: &WalletNetwork, raw: &[u8], height: BlockHeight) -> ResultOf<Transaction> {
+    let branch = BranchId::for_height(params, height);
+    let mut reader = raw;
+    Transaction::read(&mut reader, branch)
+        .ok()
+        .filter(|tx| reader.is_empty() && tx.consensus_branch_id() == branch)
+        .ok_or(Unavailable)
+}
+
 fn observe_transparent<W>(db: &mut W, params: WalletNetwork, req: &Value) -> ResultOf<()>
 where
     W: WalletWrite + WalletRead<Error = SqliteClientError>,
@@ -697,19 +708,14 @@ where
                 .map(BlockHeight::from)
                 .ok_or(Unavailable)?;
             let raw = hex::decode(string(observation, "hex")?).map_err(|_| Unavailable)?;
-            let branch = zcash_protocol::consensus::BranchId::for_height(&params, height);
-            let mut reader = raw.as_slice();
-            let transaction = zcash_primitives::transaction::Transaction::read(&mut reader, branch)
-                .map_err(|_| Unavailable)?;
-            if !reader.is_empty()
-                || db
-                    .get_block_hash(height)?
-                    .is_none_or(|hash| observation["block_hash"] != hex::encode(hash.0))
+            let transaction = read_mined(&params, &raw, height)?;
+            if db
+                .get_block_hash(height)?
+                .is_none_or(|hash| observation["block_hash"] != hex::encode(hash.0))
                 || observation["txid"] != transaction.txid().to_string()
                 || db
                     .get_tx_height(transaction.txid())?
                     .is_some_and(|known| known != height)
-                || transaction.consensus_branch_id() != branch
                 || transaction.transparent_bundle().is_none()
             {
                 return Err(Unavailable);

@@ -14,8 +14,7 @@ enum NativeCapability {
   zip318Scheduling('zip318_scheduling'),
   zip318Engine('zip318_engine'),
   encryptedWalletDb('encrypted_wallet_db'),
-  transactionRules('transaction_rules'),
-  memoRead('memo_read');
+  transactionRules('transaction_rules');
 
   const NativeCapability(this.jsonKey);
 
@@ -45,7 +44,6 @@ class NativeCapabilitySnapshot {
     NativeCapability.zip318Engine: CapabilityStatus.supported,
     NativeCapability.encryptedWalletDb: CapabilityStatus.experimental,
     NativeCapability.transactionRules: CapabilityStatus.supported,
-    NativeCapability.memoRead: CapabilityStatus.supported,
   });
 
   final Map<NativeCapability, CapabilityStatus> statuses;

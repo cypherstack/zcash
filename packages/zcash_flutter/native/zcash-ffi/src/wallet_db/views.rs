@@ -167,9 +167,10 @@ fn transparent(
 }
 
 impl Wallet {
-    // Only a user-opened mined row may reach this operation. Decrypt the
-    // stored transaction with this account's UFVK so an absent output row
-    // cannot hide a memo recovered with the outgoing viewing key.
+    /// The memos of one mined transaction of the wallet, read with the
+    /// account's viewing key. Scanning compact blocks leaves the bytes of a
+    /// received transaction unknown; a caller that fetched them passes them in
+    /// `transaction`, and the wallet keeps them, so that they are fetched once.
     pub(super) fn memos(&mut self, req: &Value) -> ResultOf<Value> {
         use rusqlite::OptionalExtension;
         let account = self.account.ok_or(Unavailable)?;
@@ -187,23 +188,31 @@ impl Wallet {
                 |r| r.get::<_, bool>(0),
             )
             .optional()?;
-        if available != Some(true) {
-            return Ok(json!({"mined": available.is_some(),"known":false,"memos":[]}));
+        let height = BlockHeight::from(height);
+        let tx = match (available, req.get("transaction")) {
+            (Some(true), _) => self.db().get_transaction(txid)?,
+            (Some(false), Some(raw)) => {
+                let raw = raw.as_str().and_then(|raw| hex::decode(raw).ok());
+                Some(read_mined(&self.params, &raw.ok_or(Unavailable)?, height)?)
+            }
+            _ => return Ok(json!({"mined": available.is_some(),"known":false,"memos":[]})),
+        };
+        let tx = tx.filter(|tx| tx.txid() == txid).ok_or(Unavailable)?;
+        // Any write would void the receipt of a first send that is under way.
+        // The memos are read all the same, and the bytes kept another time.
+        if available == Some(false) && self.delivery.is_none() {
+            let params = self.params;
+            zcash_client_backend::data_api::wallet::decrypt_and_store_transaction(
+                &params,
+                &mut self.db(),
+                &tx,
+                Some(height),
+            )?;
         }
-        let tx = self
-            .db()
-            .get_transaction(txid)?
-            .filter(|tx| tx.txid() == txid)
-            .ok_or(Unavailable)?;
         let key = self.db().get_account(account)?.ok_or(Unavailable)?;
         let keys = HashMap::from([(account, key.ufvk().ok_or(Unavailable)?.clone())]);
-        let decrypted = zcash_client_backend::decrypt_transaction(
-            &self.params,
-            Some(height.into()),
-            None,
-            &tx,
-            &keys,
-        );
+        let decrypted =
+            zcash_client_backend::decrypt_transaction(&self.params, Some(height), None, &tx, &keys);
         let memos = decrypted
             .sapling_outputs()
             .iter()

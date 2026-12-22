@@ -14,6 +14,13 @@
   `zcash_ffi_build_orchard_transaction` and
   `zcash_ffi_build_ironwood_transaction`, and its `orchard-tx-build`
   feature is gone.
+- **Breaking:** `readNativeNoteMemo` and `readNativeTransactionMemos` are
+  removed, with `zcash_ffi_read_note_memo`,
+  `zcash_ffi_read_transaction_memos` and the `memo_read` capability of the
+  native library. `memos` of the wallet database takes the raw transaction
+  as `transaction` when the wallet does not have it yet, stores it through
+  librustzcash and returns its memos. While a send is on its way the
+  transaction is read and not stored.
 - `fundRegtestWallet` sends mined regtest coins to a shielded address, so
   that a live test has notes to spend. It works on regtest only.
 - The patched `zcash_client_sqlite` 0.24.0 is no longer vendored in the

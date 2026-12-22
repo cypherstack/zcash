@@ -30,13 +30,13 @@ void main() {
     test('parses native capability snapshots fail-closed', () {
       final parsed = NativeCapabilitySnapshot.fromJson({
         'capabilities': {
-          'memo_read': 'supported',
+          'zip318_engine': 'supported',
           'ironwood_transaction_build': 'unsupported',
         },
       });
 
       expect(
-        parsed.statusFor(NativeCapability.memoRead),
+        parsed.statusFor(NativeCapability.zip318Engine),
         CapabilityStatus.supported,
       );
       expect(
@@ -61,7 +61,7 @@ void main() {
       );
       expect(
         () => NativeCapabilitySnapshot.fromJson({
-          'capabilities': {'memo_read': 'maybe'},
+          'capabilities': {'zip318_engine': 'maybe'},
         }),
         throwsA(
           isA<StateError>().having(

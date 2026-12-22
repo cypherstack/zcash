@@ -73,7 +73,6 @@ void main() {
         'orchard_transaction_build': 'supported',
         'ironwood_note_discovery': 'supported',
         'ironwood_transaction_build': 'supported',
-        'memo_read': 'supported',
       },
     };
     expect(
