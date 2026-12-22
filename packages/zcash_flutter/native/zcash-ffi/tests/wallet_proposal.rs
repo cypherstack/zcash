@@ -605,6 +605,70 @@ fn sends_tell_a_payment_from_its_handoff_on() {
     access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
 }
 
+// The user cancels a send that had no answer, or prepares another. The token
+// was used up by the handoff, so discarding it changes nothing on file.
+#[test]
+fn discarding_an_unanswered_send_keeps_it_and_its_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut open, handle, mut req) = funded(&dir, false);
+    req["action"] = json!("prepare");
+    req["seed"] = json!(hex::encode(SEED));
+    let signed = call(&req);
+    let first = begin(&handle, &signed);
+    let state = || {
+        let balances = access(&json!({"op":"balances","handle":handle}), &KEY).unwrap();
+        (sends(&handle), balances)
+    };
+    let discard = || {
+        let reply = call(
+            &json!({"op":"delivery","action":"discard","handle":handle,"txid":signed["txid"],"token":signed["token"]}),
+        );
+        assert_ne!(reply["status"], "ok");
+    };
+    let before = state();
+    assert_eq!(before.0.len(), 1);
+    assert_eq!(before.0[0]["nullifiers"], req["nullifiers"]);
+
+    // Also while the node is being asked.
+    discard();
+    assert_eq!(state(), before);
+    answer(&handle, &signed, &first["attempt"], "unknown");
+    discard();
+    assert_eq!(state(), before);
+    // Its note is not given to another send.
+    assert_ne!(call(&req)["status"], "ok");
+    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+
+    let count = |sql: &str| {
+        raw(&dir)
+            .query_row(sql, [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM ext_wallet_delivery WHERE status='unknown'"),
+        1
+    );
+    assert_eq!(
+        count(
+            "SELECT COUNT(*) FROM transactions t
+             JOIN ironwood_received_note_spends s ON s.transaction_id=t.id_tx
+             WHERE t.raw IS NOT NULL"
+        ),
+        1
+    );
+
+    // It can be handed over again, as the same bytes.
+    open["op"] = json!("open");
+    let handle = access(&open, &KEY).unwrap()["handle"].clone();
+    let retry = call(
+        &json!({"op":"delivery","action":"begin","handle":handle,"migration":false,"retry":true,"txid":signed["txid"]}),
+    );
+    assert!(retry["hex"].is_string() && retry["hex"] == first["hex"]);
+    answer(&handle, &signed, &retry["attempt"], "accepted");
+    assert_eq!(sends(&handle)[0]["accepted"], true);
+    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+}
+
 #[test]
 fn a_refused_send_is_not_listed_and_a_sapling_move_pays_the_wallet() {
     let dir = tempfile::tempdir().unwrap();
