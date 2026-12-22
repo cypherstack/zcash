@@ -16,6 +16,10 @@
   feature is gone.
 - `fundRegtestWallet` sends mined regtest coins to a shielded address, so
   that a live test has notes to spend. It works on regtest only.
+- The patched `zcash_client_sqlite` 0.24.0 is no longer vendored in the
+  package. Cargo takes it, and the librustzcash crates of the same release,
+  from a pinned commit of `https://github.com/cypherstack/librustzcash`, so
+  the first build downloads that repository (about 37 MB).
 
 ## 0.0.5
 

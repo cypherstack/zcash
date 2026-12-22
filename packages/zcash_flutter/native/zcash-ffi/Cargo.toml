@@ -105,5 +105,23 @@ rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"]
 [target.'cfg(target_vendor = "apple")'.dependencies]
 core-foundation-sys = { version = "0.8.7", features = ["mac_os_10_8_features"] }
 
+# zcash_client_sqlite 0.24.0 with the wallet transaction calls that upstream does
+# not have yet. The other crates come from the commit it was released from, so
+# that Cargo links one copy of their types. Their source is that of the releases,
+# but for doc comments and, in equihash, small refactors made after 0.3.1.
+# Remove this section when a release has those calls.
 [patch.crates-io]
-zcash_client_sqlite = { path = "vendor/zcash_client_sqlite" }
+equihash = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+f4jumble = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+pczt = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zcash_address = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zcash_client_backend = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zcash_client_sqlite = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zcash_encoding = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zcash_keys = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zcash_pool_migration = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zcash_primitives = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zcash_proofs = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zcash_protocol = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zcash_transparent = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+zip321 = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }

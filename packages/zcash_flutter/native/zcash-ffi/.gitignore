@@ -1,5 +1,2 @@
 
 target/
-
-# Local, release-pinned wallet database fork.
-!vendor/
