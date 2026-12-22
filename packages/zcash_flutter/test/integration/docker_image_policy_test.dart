@@ -69,7 +69,10 @@ void main() {
     });
 
     test('rejects non-digest stable tags', () {
-      expect(isDigestPinnedDockerImage('electriccoinco/lightwalletd:6.2.0'), isFalse);
+      expect(
+        isDigestPinnedDockerImage('electriccoinco/lightwalletd:6.2.0'),
+        isFalse,
+      );
       expect(
         isDigestPinnedDockerImage('electriccoinco/lightwalletd@sha256:abc123'),
         isFalse,

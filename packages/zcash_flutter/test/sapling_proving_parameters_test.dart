@@ -227,31 +227,6 @@ void main() {
     expect(offline.outputParamsPath, installed.outputParamsPath);
     expect(await File(offline.spendParamsPath).readAsBytes(), spend);
     expect(await File(offline.outputParamsPath).readAsBytes(), output);
-    expect(
-      () => prepareNativeSaplingSend(
-        network: ZcashNetwork.regtest,
-        scan: const ZcashScanResult(
-          scannedBlocks: 0,
-          discoveredNotes: 0,
-          totalValue: 0,
-          notes: [],
-        ),
-        toAddress: 'zregtestsapling1recipient',
-        changeAddress: 'zregtestsapling1change',
-        amountZatoshis: 1000,
-        targetHeight: 100,
-        seedHex: '00' * 32,
-        provingParameters: offline,
-        allowExperimentalSaplingBuild: true,
-      ),
-      throwsA(
-        isA<SaplingSendException>().having(
-          (error) => error.refusal,
-          'refusal',
-          SaplingSendRefusal.noSaplingAnchor,
-        ),
-      ),
-    );
   });
 
   test('replaces a corrupt regular cache with a verified pair', () async {

@@ -127,21 +127,10 @@ void main() {
         final tip = await harness!.client.getBlockCount();
         final coins = await _oneMatureCoin(harness!, tip);
         expect(coins.spendableZatoshis, greaterThan(0));
-
-        final treeState = await harness!.client.getTreeState('$tip');
-        final prepared = prepareNativeShieldingSend(
-          network: ZcashNetwork.regtest,
-          destination: ShieldingDestination.ironwood,
-          coins: coins,
-          toAddress: kIronwoodProofUnifiedAddress,
-          targetHeight: tip + 1,
-          receivers: const [kMinerReceiver],
-          seedHex: kMinerSeedHex,
-          ironwoodAnchor: IronwoodAnchorSource.tree(
-            treeState.ironwood?.finalState ?? '',
-          ),
-          regtestNu63ActivationHeight: nu63Activation,
-          allowExperimentalBuild: true,
+        final prepared = await buildMinerShield(
+          harness!,
+          coins: coins.spendable.map((coin) => coin.utxo),
+          nu63Activation: nu63Activation,
           bindings: ffi,
         );
 
@@ -153,7 +142,7 @@ void main() {
         await _mineAcceptedTransaction(harness!, txid);
 
         shieldHeight = await harness!.client.getBlockCount();
-        shieldedZatoshis = prepared.shieldedZatoshis;
+        shieldedZatoshis = prepared.ironwoodOutputZatoshis;
         expect(shieldedZatoshis, greaterThan(0));
       });
 
@@ -324,20 +313,10 @@ void main() {
           await harness!.mineBlocks(2);
           final tip = await harness!.client.getBlockCount();
           final coins = await _oneMatureCoin(harness!, tip);
-          final treeState = await harness!.client.getTreeState('$tip');
-          final prepared = prepareNativeShieldingSend(
-            network: ZcashNetwork.regtest,
-            destination: ShieldingDestination.ironwood,
-            coins: coins,
-            toAddress: kIronwoodProofUnifiedAddress,
-            targetHeight: tip + 1,
-            receivers: const [kMinerReceiver],
-            seedHex: kMinerSeedHex,
-            ironwoodAnchor: IronwoodAnchorSource.tree(
-              treeState.ironwood?.finalState ?? '',
-            ),
-            regtestNu63ActivationHeight: nu63Activation,
-            allowExperimentalBuild: true,
+          final prepared = await buildMinerShield(
+            harness!,
+            coins: coins.spendable.map((coin) => coin.utxo),
+            nu63Activation: nu63Activation,
             bindings: ffi,
           );
 
@@ -347,7 +326,7 @@ void main() {
           await _mineAcceptedTransaction(harness!, txid);
 
           secondShieldHeight = await harness!.client.getBlockCount();
-          secondShieldedZatoshis = prepared.shieldedZatoshis;
+          secondShieldedZatoshis = prepared.ironwoodOutputZatoshis;
           expect(
             secondShieldHeight,
             greaterThan(shieldHeight! + 1),
@@ -785,7 +764,7 @@ void main() {
         expect(replacementTxid, replacement.txid);
         await _mineAcceptedTransaction(harness!, replacementTxid);
         forkedSweepHeight = await harness!.client.getBlockCount();
-        forkedSweepZatoshis = replacement.shieldedZatoshis;
+        forkedSweepZatoshis = replacement.ironwoodOutputZatoshis;
         expect(
           forkedSweepHeight,
           thirdShieldHeight,
@@ -1019,7 +998,7 @@ void main() {
         expect(txid, prepared.txid);
         await _mineAcceptedTransaction(harness!, txid);
         fourthShieldHeight = await harness!.client.getBlockCount();
-        fourthShieldedZatoshis = prepared.shieldedZatoshis;
+        fourthShieldedZatoshis = prepared.ironwoodOutputZatoshis;
         await harness!.mineBlocks(2);
         final tip = await harness!.client.getBlockCount();
         await lightwalletd!.waitForSyncHeight(
@@ -1137,7 +1116,7 @@ void main() {
           );
           expect(replacementTxid, replacement.txid);
           await _mineAcceptedTransaction(harness!, replacementTxid);
-          secondForkSweepZatoshis = replacement.shieldedZatoshis;
+          secondForkSweepZatoshis = replacement.ironwoodOutputZatoshis;
           while (await harness!.client.getBlockCount() <= preReorgTip + 1) {
             await harness!.mineBlocks(2);
           }
@@ -1414,27 +1393,17 @@ Future<String> _mineAcceptedTransaction(
   return hash;
 }
 
-Future<ShieldingPreparedSend> _sweepIntoIronwood(
+Future<IronwoodBuildResult> _sweepIntoIronwood(
   ZebraHarness harness,
   ZcashFfiBindings ffi,
   int nu63Activation,
 ) async {
   final tip = await harness.client.getBlockCount();
   final coins = await _oneMatureCoin(harness, tip);
-  final treeState = await harness.client.getTreeState('$tip');
-  return prepareNativeShieldingSend(
-    network: ZcashNetwork.regtest,
-    destination: ShieldingDestination.ironwood,
-    coins: coins,
-    toAddress: kIronwoodProofUnifiedAddress,
-    targetHeight: tip + 1,
-    receivers: const [kMinerReceiver],
-    seedHex: kMinerSeedHex,
-    ironwoodAnchor: IronwoodAnchorSource.tree(
-      treeState.ironwood?.finalState ?? '',
-    ),
-    regtestNu63ActivationHeight: nu63Activation,
-    allowExperimentalBuild: true,
+  return buildMinerShield(
+    harness,
+    coins: coins.spendable.map((coin) => coin.utxo),
+    nu63Activation: nu63Activation,
     bindings: ffi,
   );
 }

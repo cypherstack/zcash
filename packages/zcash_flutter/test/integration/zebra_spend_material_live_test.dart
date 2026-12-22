@@ -38,22 +38,10 @@ void main() {
         );
 
         final tipBeforeShield = await zebra.client.getBlockCount();
-        final shielding = prepareNativeShieldingSend(
-          network: ZcashNetwork.regtest,
-          destination: ShieldingDestination.ironwood,
-          coins: await _oneMatureCoin(zebra, tipBeforeShield),
-          toAddress: kIronwoodProofUnifiedAddress,
-          targetHeight: tipBeforeShield + 1,
-          receivers: const [kMinerReceiver],
-          seedHex: kMinerSeedHex,
-          ironwoodAnchor: IronwoodAnchorSource.tree(
-            (await zebra.client.getTreeState(
-                  '$tipBeforeShield',
-                )).ironwood?.finalState ??
-                '',
-          ),
-          regtestNu63ActivationHeight: nu63Activation,
-          allowExperimentalBuild: true,
+        final shielding = await buildMinerShield(
+          zebra,
+          coins: [await _oneMatureCoin(zebra, tipBeforeShield)],
+          nu63Activation: nu63Activation,
         );
         await zebra.mineAcceptedTransaction(
           await zebra.client.sendRawTransaction(shielding.transactionHex),
@@ -154,24 +142,15 @@ Future<void> _mineTo(ZebraHarness zebra, int height) async {
   if (current < height) await zebra.mineBlocks(height - current);
 }
 
-Future<TransparentCoinSet> _oneMatureCoin(
-  ZebraHarness zebra,
-  int chainHeight,
-) async {
+Future<AddressUtxo> _oneMatureCoin(ZebraHarness zebra, int chainHeight) async {
   final utxos = await zebra.client.getAddressUtxos([
     kIronwoodProofMinerAddress,
   ]);
-  final all = TransparentCoinSet.fromUtxos(
+  return TransparentCoinSet.fromUtxos(
     utxos: utxos,
     chainHeight: chainHeight,
     coinbaseOutpoints: {
       for (final utxo in utxos) '${utxo.txid}:${utxo.outputIndex}',
     },
-  );
-  final chosen = all.spendable.first.utxo;
-  return TransparentCoinSet.fromUtxos(
-    utxos: [chosen],
-    chainHeight: chainHeight,
-    coinbaseOutpoints: {'${chosen.txid}:${chosen.outputIndex}'},
-  );
+  ).spendable.first.utxo;
 }

@@ -34,6 +34,35 @@ const kIronwoodProofUnifiedAddress =
     'verjfdnsx3p028x2pykav0q2vvp0hu3nk3z72vh2adxjgvp34y47zc2efx98pqvqsp9k30j7cq'
     '9vwx09g9ukzfqxzzcm6sm5qt7l0md4t66uj4fxntqk7mlgy4az57rkk6xwu0ag53g5j2h9rz';
 
+/// A transaction that sweeps the miner's [coins] into Ironwood at
+/// [kIronwoodProofUnifiedAddress], priced by the builder. A coinbase output
+/// may only be shielded whole, which a sweep with no transparent output does.
+Future<IronwoodBuildResult> buildMinerShield(
+  ZebraHarness harness, {
+  required Iterable<AddressUtxo> coins,
+  required int nu63Activation,
+  ZcashFfiBindings? bindings,
+}) async {
+  final tip = await harness.client.getBlockCount();
+  final treeState = await harness.client.getTreeState('$tip');
+  return buildNativeIronwoodTransaction(
+    network: ZcashNetwork.regtest,
+    targetHeight: tip + 1,
+    regtestNu63ActivationHeight: nu63Activation,
+    anchor: IronwoodAnchorSource.tree(treeState.ironwood?.finalState ?? ''),
+    inputs: [
+      for (final coin in coins)
+        TransparentBuildInput(utxo: coin, receiver: kMinerReceiver),
+    ],
+    ironwoodOutput: const IronwoodBuildOutput(
+      address: kIronwoodProofUnifiedAddress,
+    ),
+    seedHex: kMinerSeedHex,
+    allowExperimentalIronwoodBuild: true,
+    bindings: bindings,
+  );
+}
+
 typedef ZebraProcessStarter =
     Future<Process> Function(
       String executable,

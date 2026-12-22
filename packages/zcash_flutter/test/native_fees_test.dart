@@ -4,13 +4,6 @@ library;
 import 'package:test/test.dart';
 import 'package:zcash_flutter/zcash_flutter.dart';
 
-import 'integration/harness.dart'
-    show
-        kIronwoodProofMinerAddress,
-        kMinerReceiver,
-        kMinerScript,
-        kMinerSeedHex;
-
 void main() {
   test(
     'ordinary expiry follows the target branch and Sapling closes at NU8',
@@ -103,61 +96,6 @@ void main() {
       expect(fees.fee, actions * 1000);
       expect(fees.ironwoodActions, iIn == 3 ? 3 : 2);
     }
-  });
-
-  test('a transparent sweep shields the last zatoshi after the fee', () {
-    final txid = '22' * 32;
-    ShieldingPreparedSend sweep(int value, {String script = kMinerScript}) =>
-        prepareNativeShieldingSend(
-          network: ZcashNetwork.regtest,
-          destination: ShieldingDestination.ironwood,
-          toInternalAddress: true,
-          seedHex: kMinerSeedHex,
-          targetHeight: 101,
-          regtestNu63ActivationHeight: 100,
-          ironwoodAnchor: const IronwoodAnchorSource.anchor(
-            orchardFamilyEmptyTreeRootHex,
-          ),
-          coins: TransparentCoinSet.fromUtxos(
-            chainHeight: 100,
-            coinbaseOutpoints: {'$txid:1'},
-            utxos: [
-              for (final index in [0, 1])
-                AddressUtxo(
-                  address: kIronwoodProofMinerAddress,
-                  txid: txid,
-                  outputIndex: index,
-                  script: script,
-                  satoshis: value,
-                  height: 99,
-                ),
-            ],
-          ),
-          receivers: const [kMinerReceiver],
-          allowExperimentalBuild: true,
-        );
-    expect(
-      () => sweep(15001, script: '51'),
-      throwsA(
-        isA<StateError>().having(
-          (error) => error.message,
-          'message',
-          allOf(contains('invalid_input'), isNot(contains(kMinerSeedHex))),
-        ),
-      ),
-    );
-    expect(() => sweep(15000), throwsA(isA<TransparentSelectionException>()));
-    final built = sweep(15001);
-    expect(built.feeZatoshis, 15000);
-    expect(built.shieldedZatoshis, 1);
-    final tx = decodeNativeTransaction(
-      txHex: built.transactionHex,
-      network: ZcashNetwork.regtest,
-    );
-    expect(tx.transparent.inputs.single.prevoutTxid, txid);
-    expect(tx.transparent.inputs.single.prevoutIndex, 0);
-    expect(tx.transparent.outputs, isEmpty);
-    expect(tx.ironwood.present, isTrue);
   });
 
   test('invalid heights, overrides and counts fail closed', () {

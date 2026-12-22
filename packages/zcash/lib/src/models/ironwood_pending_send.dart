@@ -1,6 +1,4 @@
-import 'ironwood_send.dart';
 import 'proposal.dart';
-import 'sapling_send.dart';
 import 'scan.dart';
 import 'transaction.dart';
 
@@ -303,8 +301,7 @@ class IronwoodPendingSendRecord {
       'confirmed: $isConfirmed, nullifierCount: ${selectedNullifiers.length})';
 }
 
-class IronwoodPendingSendState
-    implements IronwoodNoteReservations, SaplingNoteReservations {
+class IronwoodPendingSendState {
   IronwoodPendingSendState();
 
   static const int version = 2;
@@ -312,121 +309,6 @@ class IronwoodPendingSendState
   final List<IronwoodPendingSendRecord> _records = [];
 
   List<IronwoodPendingSendRecord> get records => List.unmodifiable(_records);
-
-  void addPrepared(
-    IronwoodPreparedSend send, {
-    required IronwoodDestinationPool actualDestinationPool,
-    required int createdHeight,
-  }) {
-    if (actualDestinationPool != IronwoodDestinationPool.ironwood) {
-      throw const IronwoodPendingSendException(
-        IronwoodPendingSendRefusal.malformed,
-        'this first pending-send slice only records a build whose actual '
-        'destination pool is Ironwood',
-      );
-    }
-    if (_records.any(
-      (record) => record.txid.toLowerCase() == send.txid.toLowerCase(),
-    )) {
-      throw const IronwoodPendingSendException(
-        IronwoodPendingSendRefusal.duplicateTransaction,
-        'this Ironwood transaction is already in pending-send state',
-      );
-    }
-    final nullifiers = send.plan.spentNullifiers;
-    final alreadyReserved = reservedNullifiersAt(createdHeight);
-    if (nullifiers.any(alreadyReserved.contains)) {
-      throw const IronwoodPendingSendException(
-        IronwoodPendingSendRefusal.notesAlreadyReserved,
-        'an Ironwood note selected by this transaction is already reserved',
-      );
-    }
-    _validate(
-      transactionHex: send.transactionHex,
-      txid: send.txid,
-      nullifiers: nullifiers,
-      recipient: send.plan.recipientAddress,
-      amount: send.plan.amountZatoshis,
-      fee: send.plan.feeZatoshis,
-      expiry: send.expiryHeight,
-      created: createdHeight,
-    );
-    _records.add(
-      IronwoodPendingSendRecord._(
-        transactionHex: send.transactionHex,
-        txid: send.txid,
-        selectedNullifiers: nullifiers,
-        sourcePool: ShieldedPendingSourcePool.ironwood,
-        recipient: send.plan.recipientAddress,
-        actualDestinationPool: actualDestinationPool,
-        amountZatoshis: send.plan.amountZatoshis,
-        feeZatoshis: send.plan.feeZatoshis,
-        expiryHeight: send.expiryHeight,
-        createdHeight: createdHeight,
-        broadcastState: IronwoodPendingBroadcastState.prepared,
-        paymentOutputs: [
-          IronwoodPendingPaymentOutput(
-            encodedRecipient: send.plan.recipientAddress,
-            receiverAddress: send.plan.recipientAddress,
-            actualDestinationPool: actualDestinationPool,
-            amountZatoshis: send.plan.amountZatoshis,
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Durably reserves an Ironwood-funded payment routed to any ordinary
-  /// post-NU6.3 output pool. Orchard is deliberately absent: it is closed to
-  /// ordinary sends and only ZIP 318's separately-shaped migration may spend
-  /// Orchard into Ironwood.
-  void addPreparedPayment(
-    IronwoodPreparedPayment payment, {
-    required int createdHeight,
-  }) => _reserve(
-    transactionHex: payment.transactionHex,
-    txid: payment.txid,
-    nullifiers: payment.plan.spentNullifiers,
-    outputs: [
-      payment.plan.output,
-    ].map(IronwoodPendingPaymentOutput.fromProposal).toList(),
-    source: ShieldedPendingSourcePool.ironwood,
-    fee: payment.plan.feeZatoshis,
-    expiry: payment.expiryHeight,
-    created: createdHeight,
-  );
-
-  void addPreparedPayments(
-    IronwoodPreparedPayments payment, {
-    required int createdHeight,
-  }) => _reserve(
-    transactionHex: payment.transactionHex,
-    txid: payment.txid,
-    nullifiers: payment.plan.spentNullifiers,
-    outputs: payment.plan.outputs
-        .map(IronwoodPendingPaymentOutput.fromProposal)
-        .toList(),
-    source: ShieldedPendingSourcePool.ironwood,
-    fee: payment.plan.feeZatoshis,
-    expiry: payment.expiryHeight,
-    created: createdHeight,
-  );
-
-  void addPreparedSaplingPayment(
-    SaplingPreparedPayment payment, {
-    required int createdHeight,
-  }) => _reserve(
-    transactionHex: payment.transactionHex,
-    txid: payment.txid,
-    nullifiers: payment.plan.spentNullifiers,
-    outputs: [
-      payment.plan.output,
-    ].map(IronwoodPendingPaymentOutput.fromProposal).toList(),
-    source: ShieldedPendingSourcePool.sapling,
-    fee: payment.plan.feeZatoshis,
-    expiry: payment.expiryHeight,
-    created: createdHeight,
-  );
 
   /// Reserve reviewed notes without exporting signed bytes from WalletDb.
   void reserveWalletPayment({
@@ -500,52 +382,6 @@ class IronwoodPendingSendState
     );
     _records.add(IronwoodPendingSendRecord.fromJson(row.toJson()));
   }
-
-  IronwoodPendingSendRecord requireBroadcastableSaplingPayment(
-    SaplingPreparedPayment payment, {
-    int? chainHeight,
-  }) => _requireBroadcastable(
-    txid: payment.txid,
-    transactionHex: payment.transactionHex,
-    nullifiers: payment.plan.spentNullifiers,
-    sourcePool: ShieldedPendingSourcePool.sapling,
-    chainHeight: chainHeight,
-  );
-
-  IronwoodPendingSendRecord requireBroadcastable(
-    IronwoodPreparedSend send, {
-    int? chainHeight,
-  }) {
-    return _requireBroadcastable(
-      txid: send.txid,
-      transactionHex: send.transactionHex,
-      nullifiers: send.plan.spentNullifiers,
-      sourcePool: ShieldedPendingSourcePool.ironwood,
-      chainHeight: chainHeight,
-    );
-  }
-
-  IronwoodPendingSendRecord requireBroadcastablePayment(
-    IronwoodPreparedPayment payment, {
-    int? chainHeight,
-  }) => _requireBroadcastable(
-    txid: payment.txid,
-    transactionHex: payment.transactionHex,
-    nullifiers: payment.plan.spentNullifiers,
-    sourcePool: ShieldedPendingSourcePool.ironwood,
-    chainHeight: chainHeight,
-  );
-
-  IronwoodPendingSendRecord requireBroadcastablePayments(
-    IronwoodPreparedPayments payment, {
-    int? chainHeight,
-  }) => _requireBroadcastable(
-    txid: payment.txid,
-    transactionHex: payment.transactionHex,
-    nullifiers: payment.plan.spentNullifiers,
-    sourcePool: ShieldedPendingSourcePool.ironwood,
-    chainHeight: chainHeight,
-  );
 
   /// Revalidates a prepared send reconstructed from durable state immediately
   /// before submission. Callers may retain a recovered artifact while the
@@ -763,7 +599,6 @@ class IronwoodPendingSendState
     return index;
   }
 
-  @override
   Set<String> reservedNullifiersAt(int chainHeight) => Set.unmodifiable({
     for (final record in _records)
       if (record.sourcePool == ShieldedPendingSourcePool.ironwood &&
@@ -771,7 +606,6 @@ class IronwoodPendingSendState
         ...record.selectedNullifiers,
   });
 
-  @override
   Set<String> reservedSaplingNullifiersAt(int chainHeight) => Set.unmodifiable({
     for (final record in _records)
       if (record.sourcePool == ShieldedPendingSourcePool.sapling &&
