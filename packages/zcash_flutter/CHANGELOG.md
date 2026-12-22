@@ -92,6 +92,14 @@
   0.24.0 is vendored under `native/zcash-ffi/vendor`, with what a wallet's
   transactions need of it changed and the upstream licenses kept;
   `vendor/README.md` says how to compare it with the released crate.
+- SQLCipher is built from source with the library. Its crypto is the
+  system's on Apple platforms, the OpenSSL of the build host on Linux,
+  which needs its development files (`libssl-dev` on Debian and Ubuntu)
+  and `libcrypto.so.3` where the application runs, and an OpenSSL built
+  from source for Android and Windows, which needs Perl on the build
+  host. On Windows that is a full Perl such as Strawberry Perl, ahead of
+  the one Git for Windows ships on `PATH`: OpenSSL's configuration does
+  not run on Git's.
 - An existing store that is opened has the schema migrations run that it
   lacks, as a new one has. It was opened as it stood, so a store made by
   an earlier build of the library failed on the first query that needed a
