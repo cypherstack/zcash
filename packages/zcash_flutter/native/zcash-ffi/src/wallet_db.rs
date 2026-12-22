@@ -1,6 +1,8 @@
 //! A native handle owns one encrypted wallet and its exclusive writer lease.
 //! Closing the handle revokes access and waits for any active call to finish.
 pub(crate) mod selection;
+#[cfg(test)]
+mod sync_tests;
 mod views;
 use crate::wallet_recovery::{Delivery, Recovery};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -498,43 +500,126 @@ impl Wallet {
         TreeState::decode(&*encoded).map_err(|_| Unavailable)
     }
 
+    /// The range to scan next on a chain that ends at `tip`, from the queue of
+    /// ranges that upstream keeps. The lowest comes first, whatever its
+    /// priority: the callers read the wallet as one that is scanned from its
+    /// birthday without a gap.
+    fn next(&mut self, req: &Value) -> ResultOf<Value> {
+        let tip = height(&req["tip"])?;
+        let limit = height(&req["limit"])?;
+        let mut result = self.info()?;
+        let Some(birthday) = result["birthday"].as_u64() else {
+            return Ok(result);
+        };
+        let from = result["scanned"].as_u64().map_or(birthday, |h| h + 1);
+        if from > u64::from(u32::from(tip)) {
+            return Ok(result);
+        }
+        // The tip is stored with the blocks that reach it, see `scan`: no
+        // payment is prepared while it is above the last scanned block. An
+        // error rolls this transaction back.
+        let mut ranges = None;
+        let _ = self
+            .db()
+            .transactionally_with_extension(|db, _| -> ResultOf<()> {
+                db.update_chain_tip(tip)?;
+                ranges = Some(db.suggest_scan_ranges()?);
+                Err(Unavailable)
+            });
+        let range = ranges
+            .ok_or(Unavailable)?
+            .into_iter()
+            .map(|r| r.block_range().clone())
+            .min_by_key(|r| r.start)
+            // Every block below `from` is scanned. A queue that does not go
+            // on there has lost blocks, which must not pass for a wallet that
+            // is up to date.
+            .filter(|r| u64::from(u32::from(r.start)) == from)
+            .ok_or(Unavailable)?;
+        let end = range.end.min(tip + 1).min(range.start + u32::from(limit));
+        if end <= range.start {
+            return Err(Unavailable);
+        }
+        result["start"] = json!(u32::from(range.start));
+        result["end"] = json!(u32::from(end) - 1);
+        Ok(result)
+    }
+
+    /// The hash of a scanned block, or of the block before the birthday.
+    fn block(&mut self, req: &Value) -> ResultOf<Value> {
+        let height = height(&req["height"])?;
+        let hash = match self.db().get_block_hash(height)? {
+            None if self.account.is_some() => {
+                let birth = self.prior()?.to_chain_state().map_err(|_| Unavailable)?;
+                (birth.block_height() == height).then(|| birth.block_hash())
+            }
+            hash => hash,
+        };
+        Ok(json!({"hash":hash.map(|h| hex::encode(h.0))}))
+    }
+
+    /// Scans `blocks`, which follow the block of `prior`, or the birthday's
+    /// when there is no `prior`. Blocks that do not continue the chain of the
+    /// wallet are not stored, and `reorg` is the height they part at.
     fn scan(&mut self, req: &Value) -> ResultOf<Value> {
         self.account.ok_or(Unavailable)?;
         let params = self.params;
-        let prior = tree_state(&req["prior"], crate::network_type_label(params.kind))?;
+        let birthday = self.prior()?;
+        let prior = match req.get("prior") {
+            Some(prior) => tree_state(prior, crate::network_type_label(params.kind))?,
+            None => birthday.clone(),
+        };
         let anchor = prior.to_chain_state().map_err(|_| Unavailable)?;
-        match self.db().block_fully_scanned()? {
-            None if prior == self.prior()? => (),
-            Some(block)
-                if block.block_height() == anchor.block_height()
-                    && block.block_hash() == anchor.block_hash() => {}
-            _ => return Err(Unavailable),
+        let from = anchor.block_height() + 1;
+        // Without this block the scan would leave a gap below it.
+        let held = self.block(&json!({"height":prior.height}))?["hash"].take();
+        if held.is_null()
+            || (prior.height == birthday.height && prior.hash == birthday.hash && prior != birthday)
+        {
+            return Err(Unavailable);
         }
-        let blocks = Batch::read(&req["blocks"], &anchor)?;
+        let blocks = Batch::read(&req["blocks"])?;
+        let first = blocks.0.first().ok_or(Unavailable)?;
+        if first.height() != from {
+            return Err(Unavailable);
+        }
+        // Upstream keeps no hash of the block before the birthday, and does
+        // not look at the hash of the tree state.
+        if held != hex::encode(anchor.block_hash().0) || held != hex::encode(first.prev_hash().0) {
+            return Ok(json!({"reorg":u32::from(from)}));
+        }
         let end = blocks.0.last().ok_or(Unavailable)?.height();
-        let revision = self
+        let mut reorg = None;
+        // Upstream makes no tree checkpoints far below the tip it knows, and
+        // a rewind then leaves the leaves of the abandoned blocks. So the tip
+        // moves with the scan.
+        let result = self
             .db()
             .transactionally_with_extension(|db, ext| -> ResultOf<_> {
                 db.update_chain_tip(end)?;
-                chain::scan_cached_blocks(
-                    &params,
-                    &blocks,
-                    db,
-                    anchor.block_height() + 1,
-                    &anchor,
-                    blocks.0.len(),
-                )
-                .map_err(|_| Unavailable)?;
+                chain::scan_cached_blocks(&params, &blocks, db, from, &anchor, blocks.0.len())
+                    .map_err(|e| {
+                        if let chain::error::Error::Scan(e) = e {
+                            if e.is_continuity_error() {
+                                reorg = Some(u32::from(e.at_height()));
+                            }
+                        }
+                        Unavailable
+                    })?;
                 if db
                     .block_fully_scanned()?
-                    .is_none_or(|b| b.block_height() != end)
+                    .is_none_or(|b| b.block_height() < end)
                 {
                     return Err(Unavailable);
                 }
                 observe_transparent(db, params, req)?;
                 update_projection(ext, req)
-            })?;
-        Ok(json!({"revision":revision,"scanned":u32::from(end)}))
+            });
+        match (result, reorg) {
+            (Ok(revision), _) => Ok(json!({"revision":revision,"scanned":u32::from(end)})),
+            (_, Some(height)) => Ok(json!({"reorg":height})),
+            _ => Err(Unavailable),
+        }
     }
 
     fn rewind(&mut self, req: &Value) -> ResultOf<Value> {
@@ -629,11 +714,15 @@ impl Wallet {
             .map(|id| self.db().get_account_birthday(id))
             .transpose()?
             .map(u32::from);
-        let scanned = self
-            .db()
-            .block_fully_scanned()?
-            .map(|b| u32::from(b.block_height()));
-        Ok(json!({"birthday":birthday,"scanned":scanned}))
+        let last = self.db().block_fully_scanned()?;
+        // The last scanned block, or the one before the birthday.
+        let hash = match (&last, birthday) {
+            (Some(block), _) => json!(hex::encode(block.block_hash().0)),
+            (None, Some(birthday)) => self.block(&json!({"height":birthday - 1}))?["hash"].take(),
+            _ => Value::Null,
+        };
+        let scanned = last.map(|b| u32::from(b.block_height()));
+        Ok(json!({"birthday":birthday,"scanned":scanned,"hash":hash}))
     }
 
     fn read(&self, kind: &str) -> ResultOf<Value> {
@@ -787,7 +876,7 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
     if wallet.delivery.is_some()
         && !matches!(
             op,
-            "read" | "info" | "balances" | "view" | "history" | "memos" | "sends"
+            "read" | "info" | "balances" | "view" | "history" | "memos" | "sends" | "block"
         )
     {
         return Err(Unavailable);
@@ -800,30 +889,15 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
         "memos" => wallet.memos(req),
         "sends" => wallet.sends(),
         "balances" => wallet.balances(),
+        "next" => wallet.next(req),
+        "block" => wallet.block(req),
         "scan" => wallet.scan(req),
         "rewind" => wallet.rewind(req),
         "read" => wallet.read(string(req, "kind")?),
         "write" => {
             let kind = string(req, "kind")?;
-            let account = wallet.account;
             let params = wallet.params;
             wallet.db().transactionally_with_extension(|db, ext| {
-                if let Some(id) = account.filter(|_| kind == "projection") {
-                    let cursor = &req["value"]["cursor"];
-                    let next = if let Some(block) = db.block_fully_scanned()? {
-                        if let Some(hash) = cursor.get("prior_block_hash") {
-                            if hash != &hex::encode(block.block_hash().0) {
-                                return Err(Unavailable);
-                            }
-                        }
-                        block.block_height() + 1
-                    } else {
-                        db.get_account_birthday(id)?
-                    };
-                    if cursor["next_height"] != u32::from(next) {
-                        return Err(Unavailable);
-                    }
-                }
                 if kind == "projection" {
                     observe_transparent(db, params, req)?;
                 } else if req.get("transparent_transactions").is_some() {
@@ -846,6 +920,15 @@ impl From<rusqlite::Error> for Unavailable {
     fn from(_: rusqlite::Error) -> Self {
         Unavailable
     }
+}
+
+fn height(value: &Value) -> ResultOf<BlockHeight> {
+    value
+        .as_u64()
+        .filter(|h| *h < u64::from(u32::MAX))
+        .and_then(|h| u32::try_from(h).ok())
+        .map(BlockHeight::from)
+        .ok_or(Unavailable)
 }
 
 fn tree_state(birthday: &Value, network: &str) -> ResultOf<TreeState> {
@@ -872,7 +955,8 @@ fn tree_state(birthday: &Value, network: &str) -> ResultOf<TreeState> {
 /// them, and panics on when they are malformed. Every block has a parent
 /// hash, the genesis block too.
 fn compact_block_fields_are_well_formed(block: &CompactBlock) -> bool {
-    block.height <= u64::from(u32::MAX)
+    block.height < u64::from(u32::MAX)
+        && block.chain_metadata.is_some()
         && block.hash.len() == 32
         && block.prev_hash.len() == 32
         && block.vtx.iter().all(|tx| {
@@ -890,15 +974,10 @@ fn compact_block_fields_are_well_formed(block: &CompactBlock) -> bool {
 struct Batch(Vec<CompactBlock>);
 
 impl Batch {
-    fn read(input: &Value, prior: &chain::ChainState) -> ResultOf<Self> {
-        let blocks = input
-            .as_array()
-            .filter(|a| !a.is_empty())
-            .ok_or(Unavailable)?;
-        let mut parent = prior.block_hash();
-        let mut expected = u32::from(prior.block_height());
-        let mut batch = Vec::with_capacity(blocks.len());
-        for encoded in blocks {
+    /// The order of the blocks is for upstream's scan to check.
+    fn read(input: &Value) -> ResultOf<Self> {
+        let mut batch = Vec::new();
+        for encoded in input.as_array().ok_or(Unavailable)? {
             let data = STANDARD
                 .decode(encoded.as_str().ok_or(Unavailable)?)
                 .map_err(|_| Unavailable)?;
@@ -906,17 +985,6 @@ impl Batch {
             if !compact_block_fields_are_well_formed(&block) {
                 return Err(Unavailable);
             }
-            expected = expected
-                .checked_add(1)
-                .filter(|n| *n < u32::MAX)
-                .ok_or(Unavailable)?;
-            if block.height != u64::from(expected)
-                || block.prev_hash != parent.0
-                || block.chain_metadata.is_none()
-            {
-                return Err(Unavailable);
-            }
-            parent = block.hash();
             batch.push(block);
         }
         Ok(Self(batch))

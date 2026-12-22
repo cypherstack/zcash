@@ -328,8 +328,10 @@ impl Wallet {
         if let Some(id) = self.account {
             data["outputs"] = json!(transparent(&self.conn, id, self.params)?);
             data["inputs"] = inputs(&self.conn, id)?;
-            data["birthday"] = json!(u32::from(self.db().get_account_birthday(id)?));
-            data["scanned"] = self.info()?["scanned"].take();
+            let mut info = self.info()?;
+            for field in ["birthday", "scanned", "hash"] {
+                data[field] = info[field].take();
+            }
             if !data["scanned"].is_null() {
                 data["spendable_ironwood"] = self.balances()?["ironwood"]["spendable"].take();
             }

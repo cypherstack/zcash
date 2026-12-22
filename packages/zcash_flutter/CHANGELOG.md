@@ -46,6 +46,16 @@
   `zcash_ffi_classify_transparent_script`, `zcash_ffi_address_type`,
   `zcash_ffi_is_transparent_address` and `zcash_ffi_is_shielded_address`:
   `zcash_ffi_decode_address` answers for all of them.
+- The wallet database says what to scan. `next` takes the height of the
+  chain's tip and a limit, and answers with the lowest range of blocks that
+  librustzcash still wants. `block` answers with the hash of a scanned block,
+  and `info`, `next` and `view` have the `hash` of the last one.
+- `scan` no longer fails when the blocks belong to another chain than the
+  wallet. It stores nothing and answers `{"reorg": height}`, so a caller has to
+  look at the answer. `prior` can be left out for the blocks after the
+  birthday.
+- `write` and `scan` no longer read the `cursor` of a caller's document. The
+  database of 0.0.5 opens as it is and goes on after its last scanned block.
 - `fundRegtestWallet` sends mined regtest coins to a shielded address, so
   that a live test has notes to spend. It works on regtest only.
 - The patched `zcash_client_sqlite` 0.24.0 is no longer vendored in the

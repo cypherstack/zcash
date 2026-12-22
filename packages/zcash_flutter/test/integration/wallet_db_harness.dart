@@ -75,7 +75,7 @@ final class WalletDbHarness {
       await db({'op': 'initialize', 'ufvk': ufvk, 'birthday': chainState});
     }
     if (end > tip) {
-      await db({
+      final result = await db({
         'op': 'scan',
         'prior': chainState,
         'blocks': [
@@ -83,6 +83,7 @@ final class WalletDbHarness {
             base64Encode(b.writeToBuffer()),
         ],
       });
+      if (result['scanned'] != end) throw StateError('scan stopped: $result');
     }
     return end;
   }

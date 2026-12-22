@@ -236,8 +236,9 @@ fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
         }
         .encode_to_vec()
     )]);
-    assert!(
-        access(&wrong, &key).is_err(),
+    assert_eq!(
+        access(&wrong, &key).unwrap(),
+        json!({"reorg":419200}),
         "the caller substituted a different birthday block"
     );
     scan["blocks"] = json!([block(419200)]);
@@ -270,11 +271,11 @@ fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
     )
     .unwrap();
     assert_eq!(unknown, json!({"mined":false,"known":false,"memos":[]}));
-    let stale = json!({"op":"write","kind":"projection","handle":handle,"revision":1,
-        "value":{"cursor":{"next_height":419200}}});
+    let stale = json!({"op":"write","kind":"projection","handle":handle,"revision":0,
+        "value":{"height":419199}});
     assert!(
         access(&stale, &key).is_err(),
-        "a stale cursor replaced the active tip"
+        "a stale document replaced the scanned one"
     );
     eprintln!(
         "One empty block with warm handle: {:?}, {} bytes",
