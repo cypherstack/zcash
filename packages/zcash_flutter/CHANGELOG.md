@@ -1,3 +1,105 @@
+## 0.0.5
+
+- Needs `zcash` 0.0.11 (`zcash: ^0.0.11`).
+- `accessWalletDatabase` creates, opens and drives an encrypted wallet
+  database: librustzcash's `zcash_client_sqlite` 0.24.0 over SQLCipher,
+  keyed with 32 bytes that the application keeps in the platform's secure
+  storage. One request, a JSON object with an `op`, does one thing:
+  `create`, `open`, `close` and `delete` a store; `initialize` it with a
+  unified full viewing key and a birthday; `scan` compact blocks and
+  `rewind` them; `info`, `view`, `balances`, `history` and `memos` read
+  what it holds; `read` and `write` keep the caller's own documents in the
+  same file; and `delivery` proposes, proves, signs and records a payment
+  or a step of a ZIP 318 migration, and takes the node's answer to it. The
+  database keeps the notes, the witnesses and the transparent coins, and
+  chooses what a payment spends. The key is zeroed in memory after each
+  call.
+- `NativeZcashFees` quotes the ZIP 317 fee of a transaction and the fees
+  of a ZIP 318 preparation and transfer at the height they are to be
+  mined at.
+- `NativeZip318Engine`, with `Zip318Operation`, `Zip318Update` and
+  `Zip318Preview`, previews a ZIP 318 migration without a key and applies
+  its steps through a wallet database.
+- **Breaking:** `TransparentBuildInput` takes `utxo` and `receiver`, and
+  no longer `txid`, `vout`, `valueZatoshis` and `secretKeyHex`. The native
+  builders derive the signing key of a transparent input from the account
+  seed and check the receiver and the previous output's script.
+  `deriveNativeTransparentSpendingKey`, `ZcashTransparentSpendingKey` and
+  `zcashNativeSeedToTransparentSpendingKey` are removed: no spending key
+  leaves the native library.
+- **Breaking:** the standalone compact-block scanner is removed. The
+  wallet database scans the blocks it is given and keeps its own
+  witnesses. Removed: `scanCompactBlocks`, `zcashNativeScanCompactBlocks`,
+  `openNativeLightwalletdSync`, `ZcashSyncTimings`,
+  `convertNativeRawBlocks`, `encodeCompactBlockRequest`,
+  `compactBlockRequestVersion`, `ZcashSubtreeRootSource`,
+  `ZcashSpendMaterialSource`, `NativeLightwalletdSpendMaterialSource`,
+  `acquireNativeSpendMaterial`, `defaultSpendMaterialChunkBlocks` and
+  `orchardFamilyEmptyTreeRootHex`.
+- **Breaking:** the send preparation of a wallet that held its own notes
+  is removed. A payment is prepared with `delivery` of the wallet
+  database. Removed: `prepareNativeIronwoodSend`,
+  `prepareNativeIronwoodPayment`, `prepareNativeIronwoodPayments`,
+  `prepareNativeSaplingSend`, `prepareNativeSaplingPayment`,
+  `prepareNativeShieldingSend`, `IronwoodPaymentBackend`,
+  `IronwoodPaymentNativeRequest`, `ShieldingPreparedSend`,
+  `ShieldingException`, `ShieldingDestination` and `ShieldingRefusal`.
+- **Breaking:** the standalone Sapling and transparent builders are
+  removed: `buildNativeSaplingTransaction`,
+  `buildNativeTransparentTransaction`, `quoteNativeSaplingFee`,
+  `encodeSaplingBuildRequest`, `encodeTransparentBuildRequest`,
+  `SaplingBuildSpendNote`, `SaplingBuildOutput`,
+  `saplingBuildRequestVersion` and `transparentBuildRequestVersion`.
+  `buildNativeIronwoodTransaction` and `buildNativeOrchardTransaction`
+  stay, and fund the wallets of a test against a regtest node. The
+  Ironwood builder spends no Orchard note: `IronwoodBuildOrchardSpendNote`
+  is removed. The functions that took a request as text are removed:
+  `zcashNativeBuildIronwoodTransaction`,
+  `zcashNativeBuildOrchardTransaction`,
+  `zcashNativeBuildSaplingTransaction` and
+  `zcashNativeBuildTransparentTransaction`.
+- **Breaking:** the ZIP 318 builders that took a caller's notes are
+  removed: `buildNativeZip318Preparation`, `buildNativeZip318Transfer`,
+  `planNativeZip318Transfer`, `nativeZip318BoundaryRoots`,
+  `encodeZip318MigrationRequest` and `Zip318PreparationBuildResult`.
+- **Breaking:** `ZcashFfiBindings` loses `scanCompactBlocksRaw`,
+  `compactBlocksFromRawBlocks`, `buildSaplingTransaction`,
+  `buildTransparentTransaction`, `buildZip318Preparation` and
+  `seedToTransparentSpendingKey`.
+- **Breaking:** the native library, `zcash-ffi` 0.0.3, exports
+  `zcash_ffi_wallet_db` and no longer `zcash_ffi_scan_compact_blocks`,
+  `zcash_ffi_compact_blocks_from_raw_blocks`,
+  `zcash_ffi_estimate_scan_work`, `zcash_ffi_hex_decode`,
+  `zcash_ffi_build_sapling_transaction`,
+  `zcash_ffi_build_transparent_transaction`,
+  `zcash_ffi_build_zip318_preparation` and
+  `zcash_ffi_seed_to_transparent_spending_key`. Its features
+  `ironwood-note-discovery`, `orchard-note-discovery`,
+  `sapling-spend-build` and `transparent-tx-build` are removed, and its
+  default feature is `ironwood-tx-build`.
+  `productionWalletNativeFeatureProfile` builds it with
+  `ironwood-tx-build` and `orchard-tx-build`. Its capabilities lose
+  `sapling_scan`, `orchard_compact_block_parsing`,
+  `orchard_note_discovery`, `ironwood_note_discovery`,
+  `sapling_transaction_build` and `transparent_transaction_build`, and
+  gain `transparent_input_derivation`, `zip318_scheduling`,
+  `zip318_engine`, `encrypted_wallet_db` and `transaction_rules`.
+- `requireProductionWalletNativeCapabilities` needs the five new
+  capabilities, and `nativeCapabilities` refuses the keys this version
+  removed, so a library built from 0.0.4 or earlier is not taken for this
+  one.
+- The build hook builds with `cargo --locked`. `zcash_client_sqlite`
+  0.24.0 is vendored under `native/zcash-ffi/vendor`, with what a wallet's
+  transactions need of it changed and the upstream licenses kept;
+  `vendor/README.md` says how to compare it with the released crate.
+- An existing store that is opened has the schema migrations run that it
+  lacks, as a new one has. It was opened as it stood, so a store made by
+  an earlier build of the library failed on the first query that needed a
+  later schema.
+- A scan refuses a compact block whose hashes, transaction ids, indexes
+  or note commitments have the wrong length, before the database reads
+  it.
+
 ## 0.0.4
 
 - Needs `zcash` 0.0.10 (`zcash: ^0.0.10`).
@@ -157,9 +259,10 @@
   each output's address, script and value.
 - `deriveNativeTransparentAddressFromViewingKey` derives an external or
   internal (`ZcashTransparentKeyScope`) transparent address from an
-  incoming viewing key. The native builders derive transparent signing
-  keys from the account seed and check the receiver and previous output
-  script for each input. `UnifiedAddressSet` reports `requestedIndex`
+  incoming viewing key, and `deriveNativeTransparentSpendingKey` the
+  spending key of one child from the seed, as a
+  `ZcashTransparentSpendingKey`, which redacts its secret in `toString`
+  and zeroes it on `destroy`. `UnifiedAddressSet` reports `requestedIndex`
   and `nextValidIndex`, the diversifier index asked for and the one the
   address was derived at.
 - `prepareNativeSaplingPayment` builds a payment from Sapling notes to an
