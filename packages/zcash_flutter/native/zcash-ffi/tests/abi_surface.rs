@@ -15,6 +15,7 @@ const EXPECTED_SYMBOLS: &[&str] = &[
     "zcash_ffi_mnemonic_to_seed",
     "zcash_ffi_network_constants",
     "zcash_ffi_plan_zip318_migration",
+    "zcash_ffi_read_payment_request",
     "zcash_ffi_seed_to_account_metadata",
     "zcash_ffi_seed_to_account_ufvk",
     "zcash_ffi_seed_to_sapling_spending_key",

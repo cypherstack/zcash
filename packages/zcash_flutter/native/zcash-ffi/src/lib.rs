@@ -30,6 +30,8 @@ use zip32::{AccountId, DiversifierIndex};
 #[cfg(all(feature = "ironwood-tx-build", target_vendor = "apple"))]
 mod backup;
 #[cfg(feature = "ironwood-tx-build")]
+mod payment_request;
+
 pub mod wallet_db;
 #[cfg(feature = "ironwood-tx-build")]
 mod wallet_delivery;
@@ -2205,6 +2207,18 @@ pub extern "C" fn zcash_ffi_decode_transaction(
         match decode_transaction_json(&bytes, network) {
             Ok(value) => json_success(value),
             Err(()) => json_err("invalid_transaction", "could not decode transaction"),
+        }
+    })
+}
+
+/// The payments of a ZIP 321 payment request, `null` when it is not a valid one.
+#[no_mangle]
+pub extern "C" fn zcash_ffi_read_payment_request(uri_ptr: *const c_char) -> *mut c_char {
+    ffi_guard(panic_json, || match c_str_to_str(uri_ptr) {
+        Ok(uri) => json_success(json!({ "payments": payment_request::read(uri) })),
+        Err(FfiStringError::Null) => json_err("null_pointer", "null payment request pointer"),
+        Err(FfiStringError::MalformedUtf8) => {
+            json_err("malformed_utf8", "payment request is not valid UTF-8")
         }
     })
 }

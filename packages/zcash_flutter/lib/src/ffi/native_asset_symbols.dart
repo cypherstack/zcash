@@ -130,6 +130,11 @@ external Pointer<Utf8> _zcashFfiSeedToViewingKeys(
 external Pointer<Utf8> _zcashFfiSolveEquihash(Pointer<Uint8> p0, int p1);
 
 @Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
+  symbol: 'zcash_ffi_read_payment_request',
+)
+external Pointer<Utf8> _zcashFfiReadPaymentRequest(Pointer<Utf8> p0);
+
+@Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
   symbol: 'zcash_ffi_transaction_txid',
 )
 external Pointer<Utf8> _zcashFfiTransactionTxid(Pointer<Utf8> p0);
@@ -291,6 +296,10 @@ final Map<String, Pointer<Void> Function()> _addresses = {
             NativeFunction<Pointer<Utf8> Function(Pointer<Uint8>, IntPtr)>
           >(_zcashFfiSolveEquihash)
           .cast(),
+  'zcash_ffi_read_payment_request': () =>
+      Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
+        _zcashFfiReadPaymentRequest,
+      ).cast(),
   'zcash_ffi_transaction_txid': () =>
       Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
         _zcashFfiTransactionTxid,

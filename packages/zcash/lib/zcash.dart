@@ -37,4 +37,3 @@ export 'src/models/ironwood_pending_send.dart';
 export 'src/models/zip318_migration.dart';
 export 'src/models/zip318_preparation.dart';
 export 'src/models/transaction_history.dart';
-export 'src/zip321.dart';

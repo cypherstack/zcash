@@ -21,6 +21,12 @@
   as `transaction` when the wallet does not have it yet, stores it through
   librustzcash and returns its memos. While a send is on its way the
   transaction is read and not stored.
+- `parseZcashUri` reads ZIP 321 payment requests with librustzcash's `zip321`
+  crate, in place of the Dart parser of `zcash`. It checks each address, with
+  its checksum, and refuses Sprout addresses, an amount of zero to a
+  transparent address and a parameter without `=`. A memo comes without the
+  zeros that pad it. **Breaking:** `ZcashPaymentTarget` has no `other`, and
+  `formatZcashUri` is removed.
 - `fundRegtestWallet` sends mined regtest coins to a shielded address, so
   that a live test has notes to spend. It works on regtest only.
 - The patched `zcash_client_sqlite` 0.24.0 is no longer vendored in the

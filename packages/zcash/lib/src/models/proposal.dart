@@ -8,7 +8,7 @@ import 'spend.dart';
 
 const int maxMoneyZatoshis = 21000000 * zatoshisPerZec;
 
-/// ZIP 302's memo limit, which the ZIP 321 parser shares.
+/// ZIP 302's memo limit.
 const int maxMemoLengthBytes = 512;
 
 /// ZIP 302: at most [maxMemoLengthBytes], and only to a memo-capable output.

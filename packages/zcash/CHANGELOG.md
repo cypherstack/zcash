@@ -8,6 +8,9 @@
 - **Breaking:** `ZcashNoteMemo`, `ZcashMemoPool` and
   `NativeCapability.memoRead` are removed with the standalone memo readers of
   `zcash_flutter`. The wallet database reads memos.
+- **Breaking:** `parseZcashUri`, `ZcashPaymentRequest` and
+  `ZcashPaymentTarget` moved to `zcash_flutter`, which reads payment requests
+  with librustzcash. `formatZcashUri` is removed.
 
 ## 0.0.11
 
