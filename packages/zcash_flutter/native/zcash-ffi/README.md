@@ -9,9 +9,7 @@ Features:
 
 | Feature | Default | Enables |
 |---|---|---|
-| `ironwood-note-discovery` | yes | Ironwood notes in compact-block scans |
 | `ironwood-tx-build` | yes | `zcash_ffi_build_ironwood_transaction`, ZIP 318 planning, timing and fees |
-| `orchard-note-discovery` | no | Orchard notes in compact-block scans |
 | `transparent-tx-build` | no | `zcash_ffi_build_transparent_transaction` |
 | `sapling-spend-build` | no | `zcash_ffi_build_sapling_transaction`, Sapling witnesses |
 | `orchard-tx-build` | no | `zcash_ffi_build_orchard_transaction` (before NU6.3 only) |

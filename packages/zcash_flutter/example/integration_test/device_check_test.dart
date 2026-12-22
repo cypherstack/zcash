@@ -13,10 +13,10 @@ void main() {
     expect(check.nativeVersion(), isNotEmpty);
   });
 
-  test('the shipped build reports Ironwood supported', () {
+  test('the shipped build reports the wallet database and Ironwood', () {
     final caps = check.capabilities();
     expect(
-      caps.statusFor(NativeCapability.ironwoodNoteDiscovery),
+      caps.statusFor(NativeCapability.encryptedWalletDb),
       CapabilityStatus.supported,
     );
     expect(

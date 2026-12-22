@@ -4,9 +4,7 @@ import 'package:zcash_flutter/zcash_flutter.dart';
 void main() {
   test('the production wallet profile enables every wallet capability', () {
     expect(productionWalletNativeFeatureProfile.cargoFeatures, {
-      'ironwood-note-discovery',
       'ironwood-tx-build',
-      'orchard-note-discovery',
       'orchard-tx-build',
       'sapling-spend-build',
       'transparent-tx-build',
@@ -17,8 +15,8 @@ void main() {
     expect(productionWalletNativeFeatureProfile.cargoArguments, [
       '--no-default-features',
       '--features',
-      'ironwood-note-discovery,ironwood-tx-build,orchard-note-discovery,'
-          'orchard-tx-build,sapling-spend-build,transparent-tx-build',
+      'ironwood-tx-build,orchard-tx-build,sapling-spend-build,'
+          'transparent-tx-build',
     ]);
   });
 
@@ -67,7 +65,7 @@ void main() {
       for (final capability
           in productionWalletNativeFeatureProfile.requiredCapabilities)
         capability: CapabilityStatus.supported,
-      NativeCapability.orchardNoteDiscovery: CapabilityStatus.unsupported,
+      NativeCapability.encryptedWalletDb: CapabilityStatus.unsupported,
       NativeCapability.saplingTransactionBuild: CapabilityStatus.unsupported,
     });
 
@@ -79,7 +77,7 @@ void main() {
               (error) => error.missingCapabilities,
               'missingCapabilities',
               containsAll({
-                NativeCapability.orchardNoteDiscovery,
+                NativeCapability.encryptedWalletDb,
                 NativeCapability.saplingTransactionBuild,
               }),
             )
@@ -87,7 +85,7 @@ void main() {
               (error) => error.toString(),
               'message',
               allOf(
-                contains('orchard_note_discovery'),
+                contains('encrypted_wallet_db'),
                 contains('sapling_transaction_build'),
               ),
             ),

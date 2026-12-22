@@ -56,34 +56,23 @@ CompactBlock _block({
   return block;
 }
 
+/// Hands [source] to the cursor the way a sync does once it has scanned it.
+/// The tree state carries no block hash, so every refusal comes from the
+/// cursor's own check of the range.
+extension on ZcashLightwalletdSyncCursor {
+  ZcashLightwalletdSyncCursor accept(ZcashLightwalletdScanSource source) =>
+      advance(
+        scanned: source,
+        treeState: TreeState(
+          hash: '',
+          height: source.heights.isEmpty ? nextHeight : source.heights.last,
+          time: 0,
+        ),
+      );
+}
+
 void main() {
   group('ZcashLightwalletdScanSource', () {
-    test('a scan entry is the block\'s own bytes and declared height', () {
-      final block = _block(height: 42, ironwoodActions: 1);
-      final entries = ZcashLightwalletdScanSource([block]).toScanEntries();
-
-      expect(entries, hasLength(1));
-      expect(entries.single['height'], 42);
-      expect(
-        entries.single['data'],
-        base64Encode(block.writeToBuffer()),
-        reason:
-            'a compact block is already what the scanner reads, so the join '
-            'must not re-encode it',
-      );
-    });
-
-    test('Ironwood and Orchard actions are counted apart', () {
-      final source = ZcashLightwalletdScanSource([
-        _block(height: 1, orchardActions: 2),
-        _block(height: 2, ironwoodActions: 3),
-      ]);
-
-      expect(source.orchardActions, 2);
-      expect(source.ironwoodActions, 3);
-      expect(source.heights, [1, 2]);
-    });
-
     test('a server that said nothing is not a server that said zero', () {
       final silent = ZcashLightwalletdScanSource([_block(height: 1)]);
       expect(silent.ironwoodCommitmentTreeSize, isNull);
@@ -114,115 +103,9 @@ void main() {
             'so the most recent statement of it is the answer',
       );
     });
-
-    test('parity passes when the server and the node agree', () {
-      final source = ZcashLightwalletdScanSource([
-        _block(
-          height: 1,
-          ironwoodActions: 1,
-          metadata: ChainMetadata()..ironwoodCommitmentTreeSize = 2,
-        ),
-      ]);
-
-      expect(
-        () => source.requireIronwoodParity(nodeIronwoodCommitmentTreeSize: 2),
-        returnsNormally,
-      );
-    });
-
-    test('parity says nothing about a chain with no Ironwood notes', () {
-      final source = ZcashLightwalletdScanSource([_block(height: 1)]);
-
-      expect(
-        () => source.requireIronwoodParity(nodeIronwoodCommitmentTreeSize: 0),
-        returnsNormally,
-      );
-    });
-
-    test('a pre-NU6.3 server is refused rather than believed', () {
-      for (final source in [
-        ZcashLightwalletdScanSource([_block(height: 1)]),
-        ZcashLightwalletdScanSource([
-          _block(
-            height: 1,
-            metadata: ChainMetadata()..ironwoodCommitmentTreeSize = 0,
-          ),
-        ]),
-      ]) {
-        expect(
-          () => source.requireIronwoodParity(nodeIronwoodCommitmentTreeSize: 7),
-          throwsA(
-            isA<ZcashModelException>().having(
-              (e) => e.toString(),
-              'message',
-              allOf(contains('NU6.3'), contains('no error')),
-            ),
-          ),
-        );
-      }
-    });
   });
 
-  group('per-pool parity', () {
-    test('Sapling parity is its own check', () {
-      final silent = ZcashLightwalletdScanSource([
-        _block(
-          height: 1,
-          metadata: ChainMetadata()..saplingCommitmentTreeSize = 0,
-        ),
-      ]);
-      expect(
-        () => silent.requireSaplingParity(nodeSaplingCommitmentTreeSize: 4),
-        throwsA(
-          isA<ZcashModelException>().having(
-            (e) => e.toString(),
-            'message',
-            contains('Sapling'),
-          ),
-        ),
-      );
-      expect(
-        () => silent.requireSaplingParity(nodeSaplingCommitmentTreeSize: 0),
-        returnsNormally,
-        reason: 'an empty pool on both sides is agreement, not a defect',
-      );
-    });
-
-    test('Orchard parity is its own check', () {
-      final source = ZcashLightwalletdScanSource([
-        _block(
-          height: 1,
-          orchardActions: 2,
-          metadata: ChainMetadata()
-            ..orchardCommitmentTreeSize = 2
-            ..ironwoodCommitmentTreeSize = 0,
-        ),
-      ]);
-      expect(
-        () => source.requireOrchardParity(nodeOrchardCommitmentTreeSize: 2),
-        returnsNormally,
-      );
-
-      expect(
-        () => source.requireIronwoodParity(nodeIronwoodCommitmentTreeSize: 2),
-        throwsA(isA<ZcashModelException>()),
-      );
-    });
-
-    test('a pool the server never mentioned is not a pool it called empty', () {
-      final silent = ZcashLightwalletdScanSource([_block(height: 1)]);
-      expect(
-        () => silent.requireOrchardParity(nodeOrchardCommitmentTreeSize: 9),
-        throwsA(
-          isA<ZcashModelException>().having(
-            (e) => e.toString(),
-            'message',
-            contains('nothing'),
-          ),
-        ),
-      );
-    });
-  });
+  group('per-pool parity', () {});
 
   group('ZcashLightwalletdSyncCursor', () {
     TreeState treeStateAt(
@@ -240,52 +123,6 @@ void main() {
       ironwood: ShieldedTree(finalState: ironwood),
     );
 
-    test('a scan request carries the prior frontiers into the range', () {
-      final cursor = ZcashLightwalletdSyncCursor.fromTreeState(
-        treeStateAt(10, sapling: 'aa', orchard: 'bb', ironwood: 'cc'),
-      );
-      final source = ZcashLightwalletdScanSource([
-        _block(
-          height: 11,
-          ironwoodActions: 2,
-          metadata: ChainMetadata()..ironwoodCommitmentTreeSize = 9,
-        ),
-      ]);
-
-      final json = cursor
-          .scanInputFor(
-            source,
-            network: 'regtest',
-            includeOrchardWitnesses: true,
-          )
-          .toJson();
-
-      expect(json['prior_sapling_frontier'], 'aa');
-      expect(json['prior_orchard_frontier'], 'bb');
-      expect(json['prior_ironwood_frontier'], 'cc');
-      expect(json['include_orchard_witnesses'], true);
-      expect(json['range'], {'start': 11, 'end': 11});
-      expect((json['blocks'] as List).single, {
-        'data': isA<String>(),
-        'height': 11,
-      });
-    });
-
-    test('a watch set travels into the range under its own pool', () {
-      final json = ZcashLightwalletdSyncCursor.origin(height: 11)
-          .scanInputFor(
-            ZcashLightwalletdScanSource([_block(height: 11)]),
-            watchedNullifiers: ZcashWatchedNullifiers.forPool('ironwood', [
-              'ab' * 32,
-            ]),
-          )
-          .toJson();
-
-      expect(json['watched_nullifiers'], {
-        'ironwood': ['ab' * 32],
-      });
-    });
-
     test(
       'an empty tree state is a frontier of nothing, not of empty string',
       () {
@@ -302,7 +139,7 @@ void main() {
 
       for (final first in [2, 5]) {
         expect(
-          () => cursor.scanInputFor(
+          () => cursor.accept(
             ZcashLightwalletdScanSource([_block(height: first)]),
           ),
           throwsA(
@@ -322,7 +159,7 @@ void main() {
     test('a range that overlaps the last one is refused too', () {
       final cursor = ZcashLightwalletdSyncCursor.origin(height: 5);
       expect(
-        () => cursor.scanInputFor(
+        () => cursor.accept(
           ZcashLightwalletdScanSource([_block(height: 4), _block(height: 5)]),
         ),
         throwsA(isA<ZcashModelException>()),
@@ -332,7 +169,7 @@ void main() {
     test('a hole inside a served range is refused', () {
       final cursor = ZcashLightwalletdSyncCursor.origin(height: 1);
       expect(
-        () => cursor.scanInputFor(
+        () => cursor.accept(
           ZcashLightwalletdScanSource([
             _block(height: 1),
             _block(height: 2),
@@ -353,7 +190,7 @@ void main() {
       expect(
         () => ZcashLightwalletdSyncCursor.origin(
           height: 1,
-        ).scanInputFor(const ZcashLightwalletdScanSource([])),
+        ).accept(const ZcashLightwalletdScanSource([])),
         throwsA(isA<ZcashModelException>()),
       );
     });
@@ -367,7 +204,7 @@ void main() {
         );
 
         expect(
-          () => cursor.scanInputFor(
+          () => cursor.accept(
             ZcashLightwalletdScanSource([
               _block(
                 height: 11,
@@ -398,7 +235,7 @@ void main() {
         ..ironwoodCommitmentTreeSize = 0;
 
       expect(
-        () => cursor.scanInputFor(
+        () => cursor.accept(
           ZcashLightwalletdScanSource([
             _block(height: 11, orchardActions: 2, metadata: metadata),
           ]),
@@ -407,7 +244,7 @@ void main() {
       );
 
       expect(
-        () => cursor.scanInputFor(
+        () => cursor.accept(
           ZcashLightwalletdScanSource([
             _block(height: 11, ironwoodActions: 2, metadata: metadata),
           ]),
@@ -425,7 +262,7 @@ void main() {
         priorSaplingSize: 7,
       );
       expect(
-        () => cursor.scanInputFor(
+        () => cursor.accept(
           ZcashLightwalletdScanSource([
             _block(
               height: 11,
@@ -497,9 +334,7 @@ void main() {
       expect(next.priorOrchardSize, 0);
 
       expect(
-        () => next.scanInputFor(
-          ZcashLightwalletdScanSource([_block(height: 14)]),
-        ),
+        () => next.accept(ZcashLightwalletdScanSource([_block(height: 14)])),
         throwsA(isA<ZcashModelException>()),
       );
     });
@@ -519,7 +354,7 @@ void main() {
             metadata: ChainMetadata()..ironwoodCommitmentTreeSize = 9,
           ),
         ]);
-        expect(() => cursor.scanInputFor(source), returnsNormally);
+        expect(() => cursor.accept(source), returnsNormally);
 
         final next = cursor.advance(
           scanned: source,
@@ -527,7 +362,7 @@ void main() {
         );
         expect(next.priorIronwoodSize, 9);
         expect(
-          () => next.scanInputFor(
+          () => next.accept(
             ZcashLightwalletdScanSource([
               _block(
                 height: 12,
@@ -554,7 +389,7 @@ void main() {
           _block(height: 12),
         ]);
 
-        expect(() => cursor.scanInputFor(source), returnsNormally);
+        expect(() => cursor.accept(source), returnsNormally);
         final next = cursor.advance(
           scanned: source,
           treeState: treeStateAt(12),
@@ -576,7 +411,7 @@ void main() {
         ]);
 
         expect(
-          () => cursor.scanInputFor(fork),
+          () => cursor.accept(fork),
           throwsA(
             isA<ZcashChainReorgException>()
                 .having((e) => e.height, 'height', 11)
@@ -602,7 +437,7 @@ void main() {
         ]);
 
         expect(
-          () => cursor.scanInputFor(source),
+          () => cursor.accept(source),
           throwsA(
             allOf(
               isA<ZcashModelException>(),
@@ -623,7 +458,7 @@ void main() {
           ZcashLightwalletdScanSource([_block(height: 11, omitPrevHash: true)]),
         ]) {
           expect(
-            () => cursor.scanInputFor(source),
+            () => cursor.accept(source),
             throwsA(isA<ZcashModelException>()),
             reason:
                 'both routes into the scanner fill these in, so a range without '
@@ -666,9 +501,8 @@ void main() {
         );
         expect(cursor.priorBlockHash, _hashHex(10));
         expect(
-          () => cursor.scanInputFor(
-            ZcashLightwalletdScanSource([_block(height: 11)]),
-          ),
+          () =>
+              cursor.accept(ZcashLightwalletdScanSource([_block(height: 11)])),
           returnsNormally,
         );
       });
@@ -680,7 +514,7 @@ void main() {
         final source = ZcashLightwalletdScanSource([
           _block(height: 11, chain: 1),
         ]);
-        expect(() => cursor.scanInputFor(source), returnsNormally);
+        expect(() => cursor.accept(source), returnsNormally);
 
         final next = cursor.advance(
           scanned: source,
@@ -688,9 +522,7 @@ void main() {
         );
         expect(next.priorBlockHash, _hashHex(11, chain: 1));
         expect(
-          () => next.scanInputFor(
-            ZcashLightwalletdScanSource([_block(height: 12)]),
-          ),
+          () => next.accept(ZcashLightwalletdScanSource([_block(height: 12)])),
           throwsA(isA<ZcashChainReorgException>()),
           reason: 'the chain it adopted is the chain it now holds servers to',
         );
@@ -746,13 +578,13 @@ void main() {
         expect(restored.trail.hashAt(11), _hashHex(11));
 
         expect(
-          () => restored.scanInputFor(
+          () => restored.accept(
             ZcashLightwalletdScanSource([_block(height: 14)]),
           ),
           returnsNormally,
         );
         expect(
-          () => restored.scanInputFor(
+          () => restored.accept(
             ZcashLightwalletdScanSource([
               _block(height: 14, chain: 1, parentChain: 1),
             ]),
@@ -958,53 +790,6 @@ void main() {
           ),
         );
       });
-    });
-  });
-
-  group('requireParityWith', () {
-    final seeing = ZcashLightwalletdScanSource([
-      _block(
-        height: 11,
-        ironwoodActions: 1,
-        metadata: ChainMetadata()..ironwoodCommitmentTreeSize = 4,
-      ),
-    ]);
-    final blind = ZcashLightwalletdScanSource([
-      _block(
-        height: 11,
-        metadata: ChainMetadata()..ironwoodCommitmentTreeSize = 0,
-      ),
-    ]);
-
-    test('refuses a server that cannot see a pool the chain has', () {
-      expect(
-        () => blind.requireParityWith(
-          const ZcashCommitmentTreeSizes(ironwood: 4),
-        ),
-        throwsA(
-          isA<ZcashModelException>().having(
-            (e) => e.toString(),
-            'message',
-            contains('NU6.3 compact-block fields'),
-          ),
-        ),
-      );
-    });
-
-    test('a pool with no second opinion asserts nothing', () {
-      expect(
-        () => blind.requireParityWith(const ZcashCommitmentTreeSizes()),
-        returnsNormally,
-      );
-    });
-
-    test('accepts a server that sees what the chain has', () {
-      expect(
-        () => seeing.requireParityWith(
-          const ZcashCommitmentTreeSizes(sapling: 0, orchard: 0, ironwood: 4),
-        ),
-        returnsNormally,
-      );
     });
   });
 

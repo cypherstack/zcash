@@ -5,7 +5,6 @@ import 'package:test/test.dart';
 import 'package:zcash_flutter/zcash_flutter.dart'
     show
         CapabilityStatus,
-        CompactBlockScanInput,
         NativeCapability,
         ZcashAddressNetwork,
         ZcashAddressPool,
@@ -33,12 +32,8 @@ void main() {
         returnsNormally,
       );
       expect(
-        capabilities.statusFor(NativeCapability.saplingScan),
+        capabilities.statusFor(NativeCapability.encryptedWalletDb),
         CapabilityStatus.supported,
-      );
-      expect(
-        capabilities.statusFor(NativeCapability.orchardNoteDiscovery),
-        CapabilityStatus.experimental,
       );
       expect(
         capabilities.statusFor(NativeCapability.orchardTransactionBuild),
@@ -183,41 +178,6 @@ void main() {
         keyType: ZcashKeyType.transparentXpub,
       );
       expect(xpubValidation.valid, isTrue);
-    });
-
-    test('scanner returns zero-note summary through native assets', () {
-      final ufvk = zcashNativeSeedToAccountUfvk(
-        seedHex: _seed,
-        network: 'regtest',
-      );
-
-      final result = zcashNativeScanCompactBlocks(
-        ufvk: ufvk,
-        network: 'regtest',
-        blocks: const [],
-      );
-
-      expect(result.scannedBlocks, 0);
-      expect(result.discoveredNotes, 0);
-      expect(result.notes, isEmpty);
-    });
-
-    test('scanner converts native-assets errors consistently', () {
-      const secretUfvk = 'uviewtest-secret-that-must-not-leak';
-      expect(
-        () => zcashNativeScanCompactBlocks(
-          ufvk: secretUfvk,
-          network: 'not-a-network',
-          blocks: const <CompactBlockScanInput>[],
-        ),
-        throwsA(
-          isA<StateError>().having(
-            (e) => e.message,
-            'message',
-            allOf(contains('unsupported_network'), isNot(contains(secretUfvk))),
-          ),
-        ),
-      );
     });
 
     test('throws explicit Dart errors for malformed seed and network', () {

@@ -19,4 +19,3 @@ class IronwoodSelectionException implements Exception {
   @override
   String toString() => 'IronwoodSelectionException: $message';
 }
-

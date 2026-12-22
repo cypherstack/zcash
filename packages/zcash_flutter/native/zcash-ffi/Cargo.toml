@@ -63,14 +63,10 @@ zcash_pool_migration = { version = "0.3.0", default-features = false, features =
 pczt = { version = "0.11", default-features = false, features = ["tx-extractor", "prover"], optional = true }
 
 [features]
-default = ["ironwood-note-discovery", "ironwood-tx-build"]
+default = ["ironwood-tx-build"]
 
 # Test-only: allows `rng_seed`; without it builds refuse it (`rng_seed_not_permitted`).
 deterministic-build-rng = []
-
-orchard-note-discovery = ["dep:orchard", "dep:incrementalmerkletree"]
-
-ironwood-note-discovery = ["dep:orchard", "dep:incrementalmerkletree"]
 
 transparent-tx-build = [
     "dep:secp256k1",

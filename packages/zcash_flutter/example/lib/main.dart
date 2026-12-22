@@ -36,7 +36,7 @@ class _CheckPageState extends State<_CheckPage> {
     try {
       log('zcash-ffi ${_check.nativeVersion()}');
       final caps = _check.capabilities().toJson()['capabilities'] as Map;
-      log('ironwood_note_discovery: ${caps['ironwood_note_discovery']}');
+      log('encrypted_wallet_db: ${caps['encrypted_wallet_db']}');
       log('ironwood_transaction_build: ${caps['ironwood_transaction_build']}');
       final ufvk = _check.freshMainnetUfvk();
       log('derived a mainnet UFVK (${ufvk.length} chars)');

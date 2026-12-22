@@ -1,6 +1,3 @@
-import 'dart:convert';
-
-import 'package:fixnum/fixnum.dart';
 import 'package:test/test.dart';
 import 'package:zcash/zcash.dart';
 
@@ -16,63 +13,6 @@ List<int> _hashBytes(int height) {
 String _hashHex(int height) => [
   for (final b in _hashBytes(height)) b.toRadixString(16).padLeft(2, '0'),
 ].join();
-
-CompactBlock _block(int height) => CompactBlock()
-  ..height = Int64(height)
-  ..hash = _hashBytes(height)
-  ..prevHash = _hashBytes(height - 1)
-  ..vtx.add(
-    CompactTx()
-      ..ironwoodActions.add(
-        CompactOrchardAction()..nullifier = List<int>.filled(32, 7),
-      ),
-  );
-
-class _Source {
-  _Source({required this.tip});
-
-  final int tip;
-  final List<CompactBlockScanRange> fetched = [];
-
-  Future<int> chainTip() async => tip;
-
-  Future<ZcashLightwalletdScanSource> fetchRange(int start, int end) async {
-    fetched.add(CompactBlockScanRange(start: start, end: end));
-    return ZcashLightwalletdScanSource([
-      for (var height = start; height <= end; height++) _block(height),
-    ]);
-  }
-
-  Future<TreeState> fetchTreeState(int height) async => TreeState(
-    hash: reverseTxidByteOrder(_hashHex(height)),
-    height: height,
-    time: 0,
-    ironwood: ShieldedTree(finalState: 'tree-$height'),
-  );
-
-  Future<String?> servedBlockHashAt(int height) async =>
-      height > tip ? null : _hashHex(height);
-
-  Future<ZcashScanResult> scan(ScanInputEnvelope envelope) async {
-    final range = envelope.range!;
-    return ZcashScanResult(
-      scannedBlocks: range.end - range.start + 1,
-      discoveredNotes: 1,
-      totalValue: 1000,
-      scannedHeightRange: range,
-      notes: [
-        ZcashScannedNote(
-          height: range.start,
-          tx: _hashHex(range.start),
-          output: range.start,
-          value: 1000,
-          pool: 'ironwood',
-          nullifier: range.start.toRadixString(16).padLeft(2, '0') * 32,
-        ),
-      ],
-    );
-  }
-}
 
 ZcashScanResult _coverage(int start, int end) => ZcashScanResult(
   scannedBlocks: end - start + 1,
@@ -130,81 +70,6 @@ void main() {
       expect(wallet.transparent.network, ZcashAddressNetwork.regtest);
       expect(wallet.transparent.accountFingerprint, _fingerprint);
       expect(wallet.transparent.outputs, isEmpty);
-    });
-
-    test('a synced wallet writes down the position it reached', () async {
-      final source = _Source(tip: 40);
-      final wallet = ZcashWalletSyncState.atBirthday(
-        network: ZcashAddressNetwork.regtest,
-        cursor: ZcashLightwalletdSyncCursor.origin(height: 11),
-        accountFingerprint: _fingerprint,
-      );
-      final sync = wallet.syncThrough(
-        chainTip: source.chainTip,
-        fetchRange: source.fetchRange,
-        fetchTreeState: source.fetchTreeState,
-        scan: source.scan,
-        servedBlockHashAt: source.servedBlockHashAt,
-        rangeSize: 10,
-      );
-
-      expect(await sync.syncToTip(), isA<ZcashSyncCaughtUp>());
-
-      expect(wallet.cursor.nextHeight, 41);
-      expect(wallet.ironwood.coveredThrough, 40);
-      expect(wallet.sapling.coveredThrough, 40);
-      expect(wallet.orchard.coveredThrough, 40);
-      expect(wallet.balance().totalZatoshis, 3000);
-      expect(wallet.balance().spendableZatoshis, 0);
-
-      final restored = ZcashWalletSyncState.fromJson(
-        (jsonDecode(jsonEncode(wallet.toJson())) as Map)
-            .cast<String, Object?>(),
-      );
-      expect(restored.cursor.nextHeight, 41);
-      expect(restored.cursor.priorIronwoodFrontier, 'tree-40');
-      expect(restored.balance().totalZatoshis, 3000);
-      expect(restored.accountFingerprint, _fingerprint);
-      expect(restored.history().entries.map((entry) => entry.blockHash), [
-        _hashHex(31),
-        _hashHex(21),
-        _hashHex(11),
-      ]);
-    });
-
-    test('a restored wallet continues from where it stopped', () async {
-      final source = _Source(tip: 40);
-      final wallet = ZcashWalletSyncState.atBirthday(
-        network: ZcashAddressNetwork.regtest,
-        cursor: ZcashLightwalletdSyncCursor.origin(height: 11),
-        accountFingerprint: _fingerprint,
-      );
-      await wallet
-          .syncThrough(
-            chainTip: () async => 20,
-            fetchRange: source.fetchRange,
-            fetchTreeState: source.fetchTreeState,
-            scan: source.scan,
-            servedBlockHashAt: source.servedBlockHashAt,
-            rangeSize: 10,
-          )
-          .syncToTip();
-
-      final reopened = ZcashWalletSyncState.fromJson(wallet.toJson());
-      final second = _Source(tip: 30);
-      await reopened
-          .syncThrough(
-            chainTip: second.chainTip,
-            fetchRange: second.fetchRange,
-            fetchTreeState: second.fetchTreeState,
-            scan: second.scan,
-            servedBlockHashAt: second.servedBlockHashAt,
-            rangeSize: 10,
-          )
-          .syncToTip();
-
-      expect(second.fetched.first.start, 21);
-      expect(reopened.ironwood.coveredThrough, 30);
     });
   });
 
@@ -481,60 +346,5 @@ void main() {
     });
   });
 
-  group('one sync at a time', () {
-    test('refuses a scan network different from the persisted wallet', () {
-      final source = _Source(tip: 40);
-      final wallet = ZcashWalletSyncState.atBirthday(
-        network: ZcashAddressNetwork.regtest,
-        cursor: ZcashLightwalletdSyncCursor.origin(height: 11),
-        accountFingerprint: _fingerprint,
-      );
-
-      expect(
-        () => wallet.syncThrough(
-          chainTip: source.chainTip,
-          fetchRange: source.fetchRange,
-          fetchTreeState: source.fetchTreeState,
-          scan: source.scan,
-          servedBlockHashAt: source.servedBlockHashAt,
-          network: 'main',
-        ),
-        throwsA(
-          isA<ZcashModelException>().having(
-            (error) => error.message,
-            'message',
-            allOf(contains('network'), contains('regtest')),
-          ),
-        ),
-      );
-    });
-
-    test('refuses a second sync over the same stores', () {
-      final source = _Source(tip: 40);
-      final wallet = ZcashWalletSyncState.atBirthday(
-        network: ZcashAddressNetwork.regtest,
-        cursor: ZcashLightwalletdSyncCursor.origin(height: 11),
-        accountFingerprint: _fingerprint,
-      );
-      ZcashChainSync make() => wallet.syncThrough(
-        chainTip: source.chainTip,
-        fetchRange: source.fetchRange,
-        fetchTreeState: source.fetchTreeState,
-        scan: source.scan,
-        servedBlockHashAt: source.servedBlockHashAt,
-      );
-
-      expect(make(), isA<ZcashChainSync>());
-      expect(
-        make,
-        throwsA(
-          isA<ZcashModelException>().having(
-            (e) => e.message,
-            'message',
-            contains('already has a sync'),
-          ),
-        ),
-      );
-    });
-  });
+  group('one sync at a time', () {});
 }

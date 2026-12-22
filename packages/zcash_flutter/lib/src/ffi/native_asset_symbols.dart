@@ -49,11 +49,6 @@ external Pointer<Utf8> _zcashFfiClassifyTransparentAddress(
 )
 external Pointer<Utf8> _zcashFfiClassifyTransparentScript(Pointer<Utf8> p0);
 
-@Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_compact_blocks_from_raw_blocks',
-)
-external Pointer<Utf8> _zcashFfiCompactBlocksFromRawBlocks(Pointer<Utf8> p0);
-
 @Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>(
   symbol: 'zcash_ffi_decode_address',
 )
@@ -108,15 +103,6 @@ external Pointer<Utf8> _zcashFfiReadNoteMemo(Pointer<Utf8> p0);
   symbol: 'zcash_ffi_read_transaction_memos',
 )
 external Pointer<Utf8> _zcashFfiReadTransactionMemos(Pointer<Utf8> p0);
-
-@Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_scan_compact_blocks',
-)
-external Pointer<Utf8> _zcashFfiScanCompactBlocks(
-  Pointer<Utf8> p0,
-  Pointer<Utf8> p1,
-  Pointer<Utf8> p2,
-);
 
 @Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Uint32)>(
   symbol: 'zcash_ffi_seed_to_account_metadata',
@@ -267,10 +253,6 @@ final Map<String, Pointer<Void> Function()> _addresses = {
       Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
         _zcashFfiClassifyTransparentScript,
       ).cast(),
-  'zcash_ffi_compact_blocks_from_raw_blocks': () =>
-      Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        _zcashFfiCompactBlocksFromRawBlocks,
-      ).cast(),
   'zcash_ffi_decode_address': () =>
       Native.addressOf<
             NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>
@@ -314,17 +296,6 @@ final Map<String, Pointer<Void> Function()> _addresses = {
       Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
         _zcashFfiReadTransactionMemos,
       ).cast(),
-  'zcash_ffi_scan_compact_blocks': () =>
-      Native.addressOf<
-            NativeFunction<
-              Pointer<Utf8> Function(
-                Pointer<Utf8>,
-                Pointer<Utf8>,
-                Pointer<Utf8>,
-              )
-            >
-          >(_zcashFfiScanCompactBlocks)
-          .cast(),
   'zcash_ffi_seed_to_account_metadata': () =>
       Native.addressOf<
             NativeFunction<

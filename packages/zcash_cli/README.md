@@ -7,7 +7,6 @@ uses a fixed development seed on regtest unless `--seed` is given.
 dart run zcash_cli capabilities --json
 dart run zcash_cli address <addr> --network regtest
 dart run zcash_cli derive --network regtest
-dart run zcash_cli scan blocks.json --json
 ```
 
 The tests shell out to `dart run zcash_cli`, which builds `zcash_flutter`'s

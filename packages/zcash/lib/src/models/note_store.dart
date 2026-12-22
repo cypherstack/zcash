@@ -366,12 +366,6 @@ class _NoteStoreState {
     return true;
   }
 
-  List<String> get nullifiersToWatch => List<String>.unmodifiable([
-    for (final note in _notes.values)
-      if (note.nullifier != null && !_spends.containsKey(note.nullifier))
-        note.nullifier!,
-  ]);
-
   static ZcashScannedNote _merged(
     ZcashScannedNote? existing,
     ZcashScannedNote incoming,
@@ -473,11 +467,6 @@ class IronwoodNoteStore {
 
   Map<String, Object?> toJson() => _state.toJson();
 
-  List<String> get nullifiersToWatch => _state.nullifiersToWatch;
-
-  ZcashWatchedNullifiers get watchSet =>
-      ZcashWatchedNullifiers.forPool(_state.pool, nullifiersToWatch);
-
   IronwoodNoteSet get noteSet =>
       IronwoodNoteSet.fromScan(notes: _state.notes, spends: _state.spends);
 }
@@ -509,11 +498,6 @@ class SaplingNoteStore {
   void rollbackTo(int height) => _state.rollbackTo(height);
 
   Map<String, Object?> toJson() => _state.toJson();
-
-  List<String> get nullifiersToWatch => _state.nullifiersToWatch;
-
-  ZcashWatchedNullifiers get watchSet =>
-      ZcashWatchedNullifiers.forPool(_state.pool, nullifiersToWatch);
 
   SaplingNoteSet get noteSet =>
       SaplingNoteSet.fromScan(notes: _state.notes, spends: _state.spends);
@@ -547,11 +531,6 @@ class OrchardNoteStore {
   void rollbackTo(int height) => _state.rollbackTo(height);
 
   Map<String, Object?> toJson() => _state.toJson();
-
-  List<String> get nullifiersToWatch => _state.nullifiersToWatch;
-
-  ZcashWatchedNullifiers get watchSet =>
-      ZcashWatchedNullifiers.forPool(_state.pool, nullifiersToWatch);
 
   OrchardNoteSet get noteSet =>
       OrchardNoteSet.fromScan(notes: _state.notes, spends: _state.spends);

@@ -22,10 +22,6 @@ Commands:
   derive         Print deterministic key-derivation output for a seed:
                  derive [--seed <hex>] [--network <net>]. Defaults to a fixed
                  development seed on regtest.
-  scan           Scan compact blocks from a JSON file and print a redacted
-                 summary: scan <input.json> [--network <net>]. The file holds
-                 {"ufvk": ..., "network"?: ..., "blocks": [{"data": <base64>,
-                 "height"?: N}, ...]}.
   help           Print this message.
 
 Options:
@@ -48,8 +44,6 @@ void main(List<String> args) {
         _runAddress(options, asJson: asJson);
       case 'derive':
         _runDerive(options, asJson: asJson);
-      case 'scan':
-        _runScan(options, asJson: asJson);
       case 'help':
       case '--help':
       case '-h':
@@ -72,8 +66,9 @@ void _runCapabilities({required bool asJson}) {
 
   if (asJson) {
     stdout.writeln(
-      const JsonEncoder.withIndent('  ')
-          .convert({'zcash_ffi_version': version, ...capabilities.toJson()}),
+      const JsonEncoder.withIndent(
+        '  ',
+      ).convert({'zcash_ffi_version': version, ...capabilities.toJson()}),
     );
     return;
   }
@@ -193,91 +188,4 @@ void _runDerive(List<String> options, {required bool asJson}) {
   stdout.writeln('transparent: ${address.transparent ?? '<absent>'}');
   stdout.writeln('transparent_xpub: $transparentXpub');
   stdout.writeln('transparent_address: $transparentAddress');
-}
-
-void _runScan(List<String> options, {required bool asJson}) {
-  final positional = _positionalArgs(
-    options,
-    valueOptions: const {'--network'},
-  );
-  if (positional.isEmpty) {
-    throw const FormatException(
-      'scan command requires an <input.json> file argument',
-    );
-  }
-  final file = File(positional.first);
-  if (!file.existsSync()) {
-    throw FormatException('scan input file not found: ${file.path}');
-  }
-
-  final Object? decoded;
-  try {
-    decoded = jsonDecode(file.readAsStringSync());
-  } on FormatException {
-    throw const FormatException('scan input file is not valid JSON');
-  }
-  if (decoded is! Map<String, Object?>) {
-    throw const FormatException('scan input must be a JSON object');
-  }
-
-  final ufvk = decoded['ufvk'];
-  if (ufvk is! String || ufvk.isEmpty) {
-    throw const FormatException(
-      'scan input requires a non-empty "ufvk" string',
-    );
-  }
-  final network =
-      _optionValue(options, '--network') ??
-      (decoded['network'] is String ? decoded['network'] as String : _network);
-
-  final rawBlocks = decoded['blocks'] ?? const <Object?>[];
-  if (rawBlocks is! List) {
-    throw const FormatException('scan input "blocks" must be a JSON array');
-  }
-  final blocks = <CompactBlockScanInput>[];
-  for (final entry in rawBlocks) {
-    if (entry is! Map<String, Object?>) {
-      throw const FormatException('each scan block must be a JSON object');
-    }
-    final data = entry['data'];
-    if (data is! String) {
-      throw const FormatException(
-        'each scan block requires a base64 "data" string',
-      );
-    }
-    final height = entry['height'];
-    blocks.add(
-      CompactBlockScanInput.fromBytes(
-        base64Decode(data),
-        height: height is num ? height.toInt() : null,
-      ),
-    );
-  }
-
-  final result = zcashNativeScanCompactBlocks(
-    ufvk: ufvk,
-    network: network,
-    blocks: blocks,
-  );
-
-  if (asJson) {
-    stdout.writeln(
-      const JsonEncoder.withIndent('  ').convert({
-        'network': network,
-        'scanned_blocks': result.scannedBlocks,
-        'discovered_notes': result.discoveredNotes,
-        'total_value': result.totalValue,
-        'orchard_actions': result.orchardActions,
-        'diagnostics_count': result.diagnostics.length,
-      }),
-    );
-    return;
-  }
-
-  stdout.writeln('network: $network');
-  stdout.writeln('scanned_blocks: ${result.scannedBlocks}');
-  stdout.writeln('discovered_notes: ${result.discoveredNotes}');
-  stdout.writeln('total_value: ${result.totalValue}');
-  stdout.writeln('orchard_actions: ${result.orchardActions ?? 0}');
-  stdout.writeln('diagnostics_count: ${result.diagnostics.length}');
 }

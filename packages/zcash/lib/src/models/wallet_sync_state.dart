@@ -1,19 +1,16 @@
 import 'account_balance.dart';
 import 'address.dart';
-import 'chain_sync.dart';
 import 'ironwood_pending_send.dart';
 import 'lightwalletd_scan_source.dart';
 import 'note_store.dart';
-import 'scan.dart';
 import 'spend.dart';
 import 'transaction_history.dart';
 import 'transparent_coins.dart';
 import 'transparent_state.dart';
-import 'tree_state.dart';
 
 class ZcashWalletSyncState {
   ZcashWalletSyncState({
-    required ZcashLightwalletdSyncCursor cursor,
+    required this.cursor,
     required this.network,
     required this.accountFingerprint,
     required this.sapling,
@@ -29,8 +26,7 @@ class ZcashWalletSyncState {
              accountFingerprint: accountFingerprint,
            ),
        pendingIronwoodSends =
-           pendingIronwoodSends ?? IronwoodPendingSendState(),
-       _cursor = cursor {
+           pendingIronwoodSends ?? IronwoodPendingSendState() {
     _checkPositions();
   }
 
@@ -62,10 +58,7 @@ class ZcashWalletSyncState {
   final ZcashTransparentState transparent;
   final IronwoodPendingSendState pendingIronwoodSends;
 
-  ZcashLightwalletdSyncCursor _cursor;
-  ZcashChainSync? _sync;
-
-  ZcashLightwalletdSyncCursor get cursor => _sync?.cursor ?? _cursor;
+  final ZcashLightwalletdSyncCursor cursor;
 
   ZcashAccountBalance balance({TransparentCoinSet? transparent}) =>
       ZcashAccountBalance.fromStores(
@@ -83,64 +76,6 @@ class ZcashWalletSyncState {
         ironwood: ironwood,
         transparent: transparent,
       );
-
-  ZcashChainSync syncThrough({
-    required Future<int> Function() chainTip,
-    required Future<ZcashLightwalletdScanSource> Function(int start, int end)
-    fetchRange,
-    required Future<TreeState> Function(int height) fetchTreeState,
-    required Future<ZcashScanResult> Function(ScanInputEnvelope envelope) scan,
-    required Future<String?> Function(int height) servedBlockHashAt,
-    String? network,
-    bool includeSaplingWitnesses = false,
-    bool includeOrchardWitnesses = false,
-    int rangeSize = 100,
-  }) {
-    if (_sync != null) {
-      throw ZcashModelException(
-        'this wallet already has a sync. Two syncs over one set of stores '
-        'would scan a range twice or apply one the other has moved past, and '
-        'neither is visible afterwards — a note merged twice looks exactly '
-        'like a note merged once. Keep the sync this returned; a reorg is '
-        'resumed on it with resumeFrom rather than by making another.',
-      );
-    }
-    final expectedNetwork = switch (this.network) {
-      ZcashAddressNetwork.mainnet => 'main',
-      ZcashAddressNetwork.testnet => 'test',
-      ZcashAddressNetwork.regtest => 'regtest',
-    };
-    if (network != null) {
-      final ZcashAddressNetwork requested;
-      try {
-        requested = ZcashAddressNetwork.fromJson(network);
-      } on FormatException {
-        throw ZcashModelException('the requested scan network is unknown');
-      }
-      if (requested != this.network) {
-        throw ZcashModelException(
-          'this wallet is bound to ${this.network.name}; it cannot scan the '
-          '$network network into the same persisted state',
-        );
-      }
-    }
-    return _sync = ZcashChainSync(
-      cursor: _cursor,
-      accountFingerprint: accountFingerprint,
-      saplingStore: sapling,
-      orchardStore: orchard,
-      ironwoodStore: ironwood,
-      chainTip: chainTip,
-      fetchRange: fetchRange,
-      fetchTreeState: fetchTreeState,
-      scan: scan,
-      servedBlockHashAt: servedBlockHashAt,
-      network: expectedNetwork,
-      includeSaplingWitnesses: includeSaplingWitnesses,
-      includeOrchardWitnesses: includeOrchardWitnesses,
-      rangeSize: rangeSize,
-    );
-  }
 
   Map<String, Object?> toJson() {
     _checkPositions();

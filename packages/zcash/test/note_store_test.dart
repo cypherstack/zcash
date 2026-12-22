@@ -486,63 +486,10 @@ void main() {
       expect(orchard.spends, isEmpty);
       expect(ironwood.spends, hasLength(1));
     });
-
-    test('each store watches only its own pool\'s bytes', () {
-      final shared = 'ab' * 32;
-      final scan = _scan(
-        notes: [
-          _note(value: 100, nullifier: shared, pool: 'sapling', tx: 'a1'),
-          _note(value: 300, nullifier: shared, pool: 'ironwood', tx: 'a3'),
-        ],
-        from: 1,
-        to: 500,
-      );
-      final sapling = SaplingNoteStore()
-        ..apply(scan, accountFingerprint: _account);
-      final ironwood = IronwoodNoteStore()
-        ..apply(scan, accountFingerprint: _account);
-
-      expect(sapling.watchSet.sapling, [shared]);
-      expect(sapling.watchSet.orchard, isEmpty);
-      expect(sapling.watchSet.ironwood, isEmpty);
-      expect(ironwood.watchSet.ironwood, [shared]);
-      expect(ironwood.watchSet.sapling, isEmpty);
-
-      final composed = ZcashWatchedNullifiers(
-        sapling: sapling.nullifiersToWatch,
-        ironwood: ironwood.nullifiersToWatch,
-      );
-      expect(composed.sapling, [shared]);
-      expect(composed.ironwood, [shared]);
-      expect(composed.orchard, isEmpty);
-    });
   });
 
   group('the watch set a store yields', () {
-    test('a note already seen spent is not watched again', () {
-      final store = IronwoodNoteStore();
-      store.apply(
-        _scan(
-          notes: [
-            _note(value: 100000, nullifier: 'ab' * 32, tx: 'a1'),
-            _note(value: 200000, nullifier: 'cd' * 32, tx: 'a2'),
-          ],
-          from: 1,
-          to: 500,
-        ),
-        accountFingerprint: _account,
-      );
-      expect(store.nullifiersToWatch, ['ab' * 32, 'cd' * 32]);
-
-      store.apply(
-        _scan(spends: [_spend(nullifier: 'ab' * 32)], from: 501, to: 1000),
-        accountFingerprint: _account,
-      );
-
-      expect(store.nullifiersToWatch, ['cd' * 32]);
-    });
-
-    test('an untrackable note is money, and is watched by nothing', () {
+    test('an untrackable note is money that cannot be spent', () {
       final store = IronwoodNoteStore();
       store.apply(
         _scan(
@@ -561,8 +508,6 @@ void main() {
         accountFingerprint: _account,
       );
 
-      expect(store.nullifiersToWatch, isEmpty);
-      expect(store.watchSet.isEmpty, isTrue);
       expect(store.noteSet.unspentZatoshis, 250000);
       expect(store.noteSet.spendableZatoshis, 0);
       expect(store.noteSet.untrackableZatoshis, 250000);
@@ -607,7 +552,6 @@ void main() {
       expect(restored.notes.map((n) => n.tx), store.notes.map((n) => n.tx));
       expect(restored.notes.map((n) => n.nullifier), ['ab' * 32, 'cd' * 32]);
       expect(restored.spends.single.nullifier, 'ab' * 32);
-      expect(restored.nullifiersToWatch, ['cd' * 32]);
 
       expect(restored.noteSet.unspentZatoshis, store.noteSet.unspentZatoshis);
       expect(restored.noteSet.unspentZatoshis, 200000);

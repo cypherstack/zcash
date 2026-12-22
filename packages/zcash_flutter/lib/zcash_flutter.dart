@@ -3,10 +3,8 @@ library;
 export 'package:zcash/zcash.dart';
 
 export 'src/ffi/address_utils.dart';
-export 'src/ffi/compact_block_request.dart';
 export 'src/ffi/consensus_utils.dart';
 export 'src/ffi/ironwood_build_request.dart';
-export 'src/ffi/lightwalletd_sync.dart';
 export 'src/ffi/mnemonic.dart';
 export 'src/ffi/note_memo_read.dart';
 export 'src/ffi/orchard_build_request.dart';

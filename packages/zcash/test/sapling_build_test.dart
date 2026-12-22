@@ -123,11 +123,8 @@ void main() {
         'capabilities': {
           'unified_address_derivation': 'supported',
           'transparent_address_derivation': 'supported',
-          'sapling_scan': 'supported',
           'equihash_solver': 'supported',
           'orchard_receiver_exposure': 'exposed',
-          'orchard_compact_block_parsing': 'parsedOnly',
-          'orchard_note_discovery': 'unsupported',
           'transparent_transaction_build': 'unsupported',
           'sapling_transaction_build': 'experimental',
         },
@@ -137,19 +134,6 @@ void main() {
         CapabilityStatus.experimental,
       );
     });
-
-    test(
-      'reports sapling nativeTransactionBuild as unsupported in the matrix',
-      () {
-        expect(
-          ShieldedCapabilityMatrix.current.statusFor(
-            ShieldedPool.sapling,
-            CapabilitySurface.nativeTransactionBuild,
-          ),
-          CapabilityStatus.unsupported,
-        );
-      },
-    );
   });
 
   group('SaplingFeeQuote', () {

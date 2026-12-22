@@ -58,7 +58,7 @@ void main() {
             'block_index': 2,
             'height': 99,
           }),
-          context: 'scan_compact_blocks',
+          context: 'wallet database',
           redactSensitive: [secret],
         ),
         throwsA(
@@ -66,7 +66,7 @@ void main() {
             (error) => error.message,
             'message',
             allOf(
-              contains('scan_compact_blocks failed'),
+              contains('wallet database failed'),
               contains('[invalid_ufvk]'),
               contains('<redacted>'),
               contains('block_index=2'),

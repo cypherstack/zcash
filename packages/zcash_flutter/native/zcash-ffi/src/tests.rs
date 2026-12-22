@@ -138,14 +138,8 @@ fn capabilities_report_compiled_native_feature_statuses() {
             "unsupported"
         }
     );
-    assert_eq!(capabilities["sapling_scan"], "supported");
     assert_eq!(capabilities["equihash_solver"], "supported");
     assert_eq!(capabilities["orchard_receiver_exposure"], "exposed");
-    assert_eq!(capabilities["orchard_compact_block_parsing"], "parsedOnly");
-    assert_eq!(
-        capabilities["orchard_note_discovery"],
-        ORCHARD_NOTE_DISCOVERY_STATUS
-    );
     assert_eq!(
         capabilities["transparent_transaction_build"],
         TRANSPARENT_TX_BUILD_STATUS
@@ -155,41 +149,29 @@ fn capabilities_report_compiled_native_feature_statuses() {
         SAPLING_TX_BUILD_STATUS
     );
     assert_eq!(
-        capabilities["ironwood_note_discovery"],
-        IRONWOOD_NOTE_DISCOVERY_STATUS
-    );
-    assert_eq!(
         capabilities["ironwood_transaction_build"],
         IRONWOOD_TX_BUILD_STATUS
     );
     #[cfg(not(any(
-        feature = "orchard-note-discovery",
-        feature = "ironwood-note-discovery",
         feature = "transparent-tx-build",
         feature = "sapling-spend-build",
         feature = "ironwood-tx-build"
     )))]
     {
-        assert_eq!(capabilities["orchard_note_discovery"], "unsupported");
-        assert_eq!(capabilities["ironwood_note_discovery"], "unsupported");
         assert_eq!(capabilities["transparent_transaction_build"], "unsupported");
         assert_eq!(capabilities["sapling_transaction_build"], "unsupported");
         assert_eq!(capabilities["ironwood_transaction_build"], "unsupported");
     }
     #[cfg(all(
-        feature = "ironwood-note-discovery",
         feature = "ironwood-tx-build",
         not(any(
-            feature = "orchard-note-discovery",
             feature = "transparent-tx-build",
             feature = "sapling-spend-build",
             feature = "orchard-tx-build"
         ))
     ))]
     {
-        assert_eq!(capabilities["ironwood_note_discovery"], "supported");
         assert_eq!(capabilities["ironwood_transaction_build"], "supported");
-        assert_eq!(capabilities["orchard_note_discovery"], "unsupported");
         assert_eq!(capabilities["transparent_transaction_build"], "unsupported");
         assert_eq!(capabilities["sapling_transaction_build"], "unsupported");
         assert_eq!(capabilities["orchard_transaction_build"], "unsupported");
@@ -252,10 +234,7 @@ fn string_returning_exports_can_be_called_repeatedly_after_free() {
     for _ in 0..3 {
         assert!(result_str(zcash_ffi_version()).contains('.'));
         let capability_value = result_value(zcash_ffi_capabilities());
-        assert_eq!(
-            capability_value["capabilities"]["sapling_scan"],
-            "supported"
-        );
+        assert_eq!(capability_value["capabilities"]["memo_read"], "supported");
 
         let constants_value = result_value(zcash_ffi_network_constants(test.as_ptr()));
         assert_eq!(constants_value["network"], "testnet");
@@ -311,14 +290,6 @@ fn string_returning_exports_can_be_called_repeatedly_after_free() {
             .as_str()
             .unwrap()
             .starts_with("tm"));
-
-        let scan_payload = cptr(r#"{"blocks":[]}"#);
-        let scan_value = result_value(zcash_ffi_scan_compact_blocks(
-            ufvk_c.as_ptr(),
-            test.as_ptr(),
-            scan_payload.as_ptr(),
-        ));
-        assert_eq!(scan_value["scanned_blocks"], 0);
     }
 }
 
@@ -1117,68 +1088,6 @@ fn validate_key_rejects_malformed_and_bad_arguments() {
     let bad_network: Value = serde_json::from_str(&bad_network_json).unwrap();
     assert_eq!(bad_network["category"], "unsupported_network");
     assert!(!bad_network_json.contains("devnet-user-input"));
-}
-
-fn scan_with_payload(network: &CString, payload: &str) -> Value {
-    let ufvk = account_ufvk(network);
-    let ufvk_c = cptr(&ufvk);
-    let payload_c = cptr(payload);
-    result_value(zcash_ffi_scan_compact_blocks(
-        ufvk_c.as_ptr(),
-        network.as_ptr(),
-        payload_c.as_ptr(),
-    ))
-}
-
-#[test]
-fn scan_accepts_versioned_envelope_and_legacy_input() {
-    let test = cptr("test");
-
-    let legacy = scan_with_payload(&test, r#"{"blocks":[]}"#);
-    assert_eq!(legacy[FFI_RESULT_STATUS_KEY], FFI_RESULT_OK_STATUS);
-    assert_eq!(legacy["scanned_blocks"], 0);
-
-    let versioned = scan_with_payload(
-        &test,
-        r#"{"scan_input_version":1,"network":"test","range":{"start":0,"end":100},"blocks":[]}"#,
-    );
-    assert_eq!(versioned[FFI_RESULT_STATUS_KEY], FFI_RESULT_OK_STATUS);
-    assert_eq!(versioned["scanned_blocks"], 0);
-
-    let regtest_label = scan_with_payload(
-        &test,
-        r#"{"scan_input_version":1,"network":"regtest","blocks":[]}"#,
-    );
-    assert_eq!(regtest_label[FFI_RESULT_STATUS_KEY], FFI_RESULT_OK_STATUS);
-}
-
-#[test]
-fn scan_rejects_invalid_versioned_envelopes() {
-    let test = cptr("test");
-
-    let bad_version = scan_with_payload(&test, r#"{"scan_input_version":2,"blocks":[]}"#);
-    assert_eq!(bad_version[FFI_RESULT_STATUS_KEY], FFI_RESULT_ERROR_STATUS);
-    assert_eq!(bad_version["category"], "unsupported_scan_input_version");
-
-    let network_mismatch = scan_with_payload(
-        &test,
-        r#"{"scan_input_version":1,"network":"main","blocks":[]}"#,
-    );
-    assert_eq!(network_mismatch["category"], "network_mismatch");
-
-    let bad_range = scan_with_payload(
-        &test,
-        r#"{"scan_input_version":1,"range":{"start":10,"end":5},"blocks":[]}"#,
-    );
-    assert_eq!(bad_range["category"], "invalid_range");
-
-    let out_of_range = scan_with_payload(
-        &test,
-        r#"{"scan_input_version":1,"range":{"start":0,"end":10},"blocks":[{"height":99,"data":"AA=="}]}"#,
-    );
-    assert_eq!(out_of_range["category"], "height_out_of_range");
-    assert_eq!(out_of_range["block_index"], 0);
-    assert_eq!(out_of_range["height"], 99);
 }
 
 #[test]

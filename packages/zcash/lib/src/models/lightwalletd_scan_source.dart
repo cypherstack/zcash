@@ -1,9 +1,6 @@
-import 'dart:convert';
-
 import '../grpc/compact_formats.pb.dart';
 import '../grpc/service.pb.dart' as lwd;
 import 'chain_reorg.dart';
-import 'scan.dart';
 import 'spend.dart';
 import 'tree_state.dart';
 
@@ -12,58 +9,15 @@ class ZcashLightwalletdScanSource {
 
   const ZcashLightwalletdScanSource(this.blocks);
 
-  List<Map<String, Object?>> toScanEntries() => [
-    for (final block in blocks)
-      {
-        'height': block.height.toInt(),
-        'data': base64Encode(block.writeToBuffer()),
-      },
-  ];
-
-  List<CompactBlockScanInput> toScanInputs() => [
-    for (final block in blocks)
-      CompactBlockScanInput(
-        bytes: block.writeToBuffer(),
-        height: block.height.toInt(),
-      ),
-  ];
-
   List<int> get heights => [for (final b in blocks) b.height.toInt()];
 
   String? get lastBlockHash =>
       blocks.isEmpty ? null : _hashHexOrNull(blocks.last.hash);
 
-  /// The protocol-order canonical hash served for [height], if this range
-  /// contains that height and the server supplied a hash.
-  String? blockHashAt(int height) {
-    for (final block in blocks) {
-      if (block.height.toInt() == height) {
-        return _hashHexOrNull(block.hash);
-      }
-    }
-    return null;
-  }
-
   int get ironwoodActions {
     var total = 0;
     for (final block in blocks) {
       total += _ironwoodActionsIn(block);
-    }
-    return total;
-  }
-
-  int get saplingOutputs {
-    var total = 0;
-    for (final block in blocks) {
-      total += _saplingOutputsIn(block);
-    }
-    return total;
-  }
-
-  int get orchardActions {
-    var total = 0;
-    for (final block in blocks) {
-      total += _orchardActionsIn(block);
     }
     return total;
   }
@@ -83,71 +37,6 @@ class ZcashLightwalletdScanSource {
     }
     return null;
   }
-
-  void requireIronwoodParity({required int nodeIronwoodCommitmentTreeSize}) {
-    if (nodeIronwoodCommitmentTreeSize <= 0) return;
-    final served = ironwoodCommitmentTreeSize;
-    if (served != null && served > 0) return;
-    throw ZcashModelException(
-      'lightwalletd reported an Ironwood commitment tree size of '
-      '${served ?? 'nothing'} while the node reports '
-      '$nodeIronwoodCommitmentTreeSize for the same chain. This server does '
-      'not carry the NU6.3 compact-block fields, so every Ironwood action it '
-      'serves decodes as a proto3 default: syncing through it would report no '
-      'Ironwood notes and no error.',
-    );
-  }
-
-  void requireSaplingParity({required int nodeSaplingCommitmentTreeSize}) {
-    if (nodeSaplingCommitmentTreeSize <= 0) return;
-    final served = saplingCommitmentTreeSize;
-    if (served != null && served > 0) return;
-    throw ZcashModelException(
-      'lightwalletd reported a Sapling commitment tree size of '
-      '${served ?? 'nothing'} while the node reports '
-      '$nodeSaplingCommitmentTreeSize for the same chain. The Sapling '
-      'compact-block fields are as old as compact blocks, so this is not a '
-      'server that is too old to know about the pool: it is one that is not '
-      'describing the chain it was asked about.',
-    );
-  }
-
-  void requireOrchardParity({required int nodeOrchardCommitmentTreeSize}) {
-    if (nodeOrchardCommitmentTreeSize <= 0) return;
-    final served = orchardCommitmentTreeSize;
-    if (served != null && served > 0) return;
-    throw ZcashModelException(
-      'lightwalletd reported an Orchard commitment tree size of '
-      '${served ?? 'nothing'} while the node reports '
-      '$nodeOrchardCommitmentTreeSize for the same chain. Orchard actions and '
-      'Ironwood actions are the same message in different fields, so a server '
-      'that serves one and not the other is blind to a pool while looking '
-      'healthy in every other answer it gives.',
-    );
-  }
-
-  void requireParityWith(ZcashCommitmentTreeSizes node) {
-    final sapling = node.sapling;
-    if (sapling != null) {
-      requireSaplingParity(nodeSaplingCommitmentTreeSize: sapling);
-    }
-    final orchard = node.orchard;
-    if (orchard != null) {
-      requireOrchardParity(nodeOrchardCommitmentTreeSize: orchard);
-    }
-    final ironwood = node.ironwood;
-    if (ironwood != null) {
-      requireIronwoodParity(nodeIronwoodCommitmentTreeSize: ironwood);
-    }
-  }
-}
-
-class ZcashCommitmentTreeSizes {
-  final int? sapling;
-  final int? orchard;
-  final int? ironwood;
-
-  const ZcashCommitmentTreeSizes({this.sapling, this.orchard, this.ironwood});
 }
 
 TreeState treeStateFromLightwalletd(lwd.TreeState served) => TreeState(
@@ -405,27 +294,6 @@ class ZcashLightwalletdSyncCursor {
       priorIronwoodSize: _optionalInt(json, 'prior_ironwood_size'),
       priorBlockHash: priorBlockHash,
       trail: trail,
-    );
-  }
-
-  ScanInputEnvelope scanInputFor(
-    ZcashLightwalletdScanSource source, {
-    String? network,
-    bool includeSaplingWitnesses = false,
-    bool includeOrchardWitnesses = false,
-    ZcashWatchedNullifiers? watchedNullifiers,
-  }) {
-    final range = _requireContinuation(source);
-    return ScanInputEnvelope(
-      network: network,
-      range: CompactBlockScanRange(start: range.start, end: range.end),
-      includeSaplingWitnesses: includeSaplingWitnesses,
-      priorSaplingFrontier: priorSaplingFrontier,
-      includeOrchardWitnesses: includeOrchardWitnesses,
-      priorOrchardFrontier: priorOrchardFrontier,
-      priorIronwoodFrontier: priorIronwoodFrontier,
-      watchedNullifiers: watchedNullifiers,
-      blocks: source.toScanInputs(),
     );
   }
 

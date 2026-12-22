@@ -91,55 +91,6 @@ void main() {
   });
 
   group('public API smoke test', () {
-    test('core model types are exported and resolvable', () {
-      final types = <Type>[
-        ZcashAddressMetadata,
-        ZcashAddressReceiverPresence,
-        ZcashKeyType,
-        ZcashKeyValidation,
-        ZcashScanResult,
-        ZcashScannedNote,
-        ZcashScanBlockDiagnostic,
-        ZcashObservedSpend,
-        ZcashWatchedNullifiers,
-        IronwoodNoteSet,
-        TrackedIronwoodNote,
-        IronwoodFeeQuote,
-        NativeCapability,
-        CapabilityStatus,
-        ZcashTransactionSummary,
-        ZcashTransactionId,
-        ProposalRequest,
-        ProposalRecipient,
-        ProposalOutput,
-        ProposalRoutingException,
-        TransparentBuildResult,
-        SaplingBuildResult,
-        SaplingFeeQuote,
-        SaplingNoteSet,
-        TrackedSaplingNote,
-        OrchardNoteSet,
-        TrackedOrchardNote,
-        ZcashAccountBalance,
-        TransparentCoinSet,
-        TrackedTransparentCoin,
-        SaplingNoteStore,
-        OrchardNoteStore,
-        IronwoodNoteStore,
-        ZcashNoteMemo,
-        ZcashMemoPool,
-      ];
-
-      for (final t in types) {
-        expect(t, isNotNull);
-      }
-      expect(
-        types.toSet().length,
-        types.length,
-        reason: 'public type list should have no duplicates',
-      );
-    });
-
     test(
       'capability statuses use stable enum names matching native contract',
       () {
@@ -149,7 +100,7 @@ void main() {
           containsAll(<String>[
             'supported',
             'unsupported',
-            'parsedOnly',
+            'exposed',
             'experimental',
           ]),
         );

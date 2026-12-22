@@ -196,11 +196,6 @@ class ZcashFfiBindings {
         'zcash_ffi_build_sapling_transaction',
       ).asFunction<Pointer<Utf8> Function(Pointer<Utf8>)>();
 
-  late final _compactBlocksFromRawBlocks =
-      _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        'zcash_ffi_compact_blocks_from_raw_blocks',
-      ).asFunction<Pointer<Utf8> Function(Pointer<Utf8>)>();
-
   late final _readNoteMemo =
       _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
         'zcash_ffi_read_note_memo',
@@ -256,31 +251,6 @@ class ZcashFfiBindings {
       _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Uint8>, IntPtr)>>(
         'zcash_ffi_solve_equihash',
       ).asFunction<Pointer<Utf8> Function(Pointer<Uint8>, int)>();
-
-  late final _scanCompactBlocks = _lookupScanCompactBlocks();
-
-  Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>)
-  _lookupScanCompactBlocks() {
-    const symbol = 'zcash_ffi_scan_compact_blocks';
-    try {
-      return _symbol<
-            NativeFunction<
-              Pointer<Utf8> Function(
-                Pointer<Utf8>,
-                Pointer<Utf8>,
-                Pointer<Utf8>,
-              )
-            >
-          >(symbol)
-          .asFunction<
-            Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>)
-          >();
-    } on ArgumentError catch (e) {
-      throw StateError(
-        'zcash-ffi missing native symbol $symbol in $_libraryPath: $e',
-      );
-    }
-  }
 
   String version() {
     final ptr = _version();
@@ -480,15 +450,6 @@ class ZcashFfiBindings {
     }
   }
 
-  String compactBlocksFromRawBlocks(String requestJson) {
-    final requestPtr = requestJson.toNativeUtf8();
-    try {
-      return _takeString(_compactBlocksFromRawBlocks(requestPtr));
-    } finally {
-      calloc.free(requestPtr);
-    }
-  }
-
   String readNoteMemo(String requestJson) {
     final requestPtr = requestJson.toNativeUtf8();
     try {
@@ -603,19 +564,6 @@ class ZcashFfiBindings {
     }
   }
 
-  String scanCompactBlocksRaw(String ufvk, String network, String blocksJson) {
-    final ufvkPtr = ufvk.toNativeUtf8();
-    final netPtr = network.toNativeUtf8();
-    final blocksPtr = blocksJson.toNativeUtf8();
-    try {
-      return _takeString(_scanCompactBlocks(ufvkPtr, netPtr, blocksPtr));
-    } finally {
-      calloc.free(ufvkPtr);
-      calloc.free(netPtr);
-      calloc.free(blocksPtr);
-    }
-  }
-
   String _takeString(Pointer<Utf8> ptr) {
     return takeNativeString(
       ptr,
@@ -661,47 +609,4 @@ NativeCapabilitySnapshot nativeCapabilities({ZcashFfiBindings? bindings}) {
     context: 'native_capabilities/DynamicLibrary',
   );
   return NativeCapabilitySnapshot.fromJson(json);
-}
-
-ZcashScanResult scanCompactBlocks({
-  required String ufvk,
-  required String network,
-  required Iterable<CompactBlockScanInput> blocks,
-  CompactBlockScanRange? range,
-  ZcashFfiBindings? bindings,
-  bool allowExperimentalOrchardNotes = false,
-  bool includeSaplingWitnesses = false,
-  String? priorSaplingFrontier,
-  bool includeOrchardWitnesses = false,
-  String? priorOrchardFrontier,
-  String? priorIronwoodFrontier,
-  ZcashWatchedNullifiers? watchedNullifiers,
-}) {
-  final ffi = bindings ?? ZcashFfiBindings.instance;
-  final raw = ffi.scanCompactBlocksRaw(
-    ufvk,
-    network,
-    encodeVersionedCompactBlocksForScan(
-      blocks: blocks,
-      network: network,
-      range: range,
-      includeSaplingWitnesses: includeSaplingWitnesses,
-      priorSaplingFrontier: priorSaplingFrontier,
-      includeOrchardWitnesses: includeOrchardWitnesses,
-      priorOrchardFrontier: priorOrchardFrontier,
-      priorIronwoodFrontier: priorIronwoodFrontier,
-      watchedNullifiers: watchedNullifiers,
-    ),
-  );
-  final json = parseNativeJsonObject(
-    raw,
-    context: 'scan_compact_blocks/DynamicLibrary',
-    redactSensitive: [ufvk],
-  );
-  return ZcashScanResult.fromJson(
-    json,
-    context: 'scan_compact_blocks/DynamicLibrary',
-    redactSensitive: [ufvk],
-    allowExperimentalOrchardNotes: allowExperimentalOrchardNotes,
-  );
 }

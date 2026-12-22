@@ -54,8 +54,8 @@ void main() {
         '--locked',
         '--no-default-features',
         '--features',
-        'ironwood-note-discovery,ironwood-tx-build,orchard-note-discovery,'
-            'orchard-tx-build,sapling-spend-build,transparent-tx-build',
+        'ironwood-tx-build,orchard-tx-build,sapling-spend-build,'
+            'transparent-tx-build',
       ]),
     );
   });

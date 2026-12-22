@@ -14,42 +14,36 @@ const _seed =
 // relinks it.
 const _regtestTransparentAddress = 'tmNuoMzZxTiBkEbHVNwUsr3a1iELSeNZkRA';
 
-const _regtestUfvk =
-    'uviewtest15kkncs9ud8zy07ddcyqt9u6lmme700q9e92yg7elsyzvrfs5ssdgmvgkydlasuzv'
-    '3kurftr78jh8qgj8fp98u6d2swkyca7ht4qy54hl23alte6ut2xprhp3qdmtk2n6sl2cwkuknf'
-    '3z8n53l7s37p3ajranx8j80nxwe2rd0eyl9qalw3fz37ukgauwmpk5kuustuhpju62hw9ehnl9'
-    'kkx9selsvrjj6kga3y5pqrhg9qgfwa6gsnlxtcsksqmjwzvzpmvpmmztd5pg0kwjuuaacsejnh'
-    'uc4nl43acnaeglxhxthyqrf92etu00jmhzl2zl7rkrdl66jwvtstal8yhxff5fdpscd9mh0vfn'
-    '590ztcek04vx5r9pf7kd7chk3qjhuccm2fm0c2hpfvuyhmavwwserl79pnya7kcydjr4da844l'
-    'w44sl3tjgn2q5cvm57yq7u9r69hhwkgfamykt6390tjrt64zwgya30lgu9cfscfspa7hqp';
-
 void main() {
   group('zcash_cli', () {
-    test('dart run zcash_cli derive prints stable native-assets labels without ZCASH_FFI_LIB', () async {
-      final environment = Map<String, String>.of(Platform.environment)
-        ..remove('ZCASH_FFI_LIB');
-      final packageDir = _packageDirectory();
-      final result = await Process.run(
-        Platform.resolvedExecutable,
-        ['run', 'zcash_cli', 'derive'],
-        environment: environment,
-        includeParentEnvironment: false,
-        workingDirectory: packageDir.path,
-      );
+    test(
+      'dart run zcash_cli derive prints stable native-assets labels without ZCASH_FFI_LIB',
+      () async {
+        final environment = Map<String, String>.of(Platform.environment)
+          ..remove('ZCASH_FFI_LIB');
+        final packageDir = _packageDirectory();
+        final result = await Process.run(
+          Platform.resolvedExecutable,
+          ['run', 'zcash_cli', 'derive'],
+          environment: environment,
+          includeParentEnvironment: false,
+          workingDirectory: packageDir.path,
+        );
 
-      expect(
-        result.exitCode,
-        0,
-        reason: 'stdout:\n${result.stdout}\nstderr:\n${result.stderr}',
-      );
-      final stdout = result.stdout as String;
-      expect(stdout, contains(RegExp(r'zcash_ffi_version: \d+\.\d+\.\d+')));
-      expect(stdout, contains('ufvk: uviewtest'));
-      expect(stdout, contains('unified_address: uregtest'));
-      expect(stdout, contains('sapling: zregtestsapling'));
-      expect(stdout, contains('orchard: uregtest'));
-      expect(stdout, contains('transparent: tm'));
-    });
+        expect(
+          result.exitCode,
+          0,
+          reason: 'stdout:\n${result.stdout}\nstderr:\n${result.stderr}',
+        );
+        final stdout = result.stdout as String;
+        expect(stdout, contains(RegExp(r'zcash_ffi_version: \d+\.\d+\.\d+')));
+        expect(stdout, contains('ufvk: uviewtest'));
+        expect(stdout, contains('unified_address: uregtest'));
+        expect(stdout, contains('sapling: zregtestsapling'));
+        expect(stdout, contains('orchard: uregtest'));
+        expect(stdout, contains('transparent: tm'));
+      },
+    );
 
     test('dart run zcash_cli capabilities prints native version and capability '
         'statuses without secrets', () async {
@@ -71,14 +65,10 @@ void main() {
       );
       final stdout = result.stdout as String;
       expect(stdout, contains(RegExp(r'zcash_ffi_version: \d+\.\d+\.\d+')));
-      expect(stdout, contains('capability sapling_scan: supported'));
+      expect(stdout, contains('capability encrypted_wallet_db: supported'));
       expect(
         stdout,
         contains('capability transparent_input_derivation: supported'),
-      );
-      expect(
-        stdout,
-        contains('capability orchard_note_discovery: experimental'),
       );
       expect(
         stdout,
@@ -117,8 +107,7 @@ void main() {
             jsonDecode(out.substring(out.indexOf('{'))) as Map<String, Object?>;
         expect(decoded['zcash_ffi_version'], isA<String>());
         final capabilities = decoded['capabilities'] as Map<String, Object?>;
-        expect(capabilities['sapling_scan'], 'supported');
-        expect(capabilities['orchard_note_discovery'], 'experimental');
+        expect(capabilities['encrypted_wallet_db'], 'supported');
         expect(capabilities['transparent_input_derivation'], 'supported');
         expect(result.stdout as String, isNot(contains(_seed)));
       },
@@ -283,100 +272,7 @@ void main() {
         expect(combined, isNot(contains(malformedSeed)));
       },
     );
-
-    test(
-      'dart run zcash_cli scan summarizes an empty-blocks fixture',
-      () async {
-        final file = _writeTempScanInput({
-          'ufvk': _regtestUfvk,
-          'network': 'regtest',
-          'blocks': const <Object?>[],
-        });
-        try {
-          final result = await _runTool(['scan', file.path]);
-
-          expect(
-            result.exitCode,
-            0,
-            reason: 'stdout:\n${result.stdout}\nstderr:\n${result.stderr}',
-          );
-          final stdout = result.stdout as String;
-          expect(stdout, contains('network: regtest'));
-          expect(stdout, contains('scanned_blocks: 0'));
-          expect(stdout, contains('discovered_notes: 0'));
-          expect(stdout, contains('total_value: 0'));
-          expect(stdout, isNot(contains(_regtestUfvk)));
-        } finally {
-          file.parent.deleteSync(recursive: true);
-        }
-      },
-    );
-
-    test('dart run zcash_cli scan --json emits a parseable summary', () async {
-      final file = _writeTempScanInput({
-        'ufvk': _regtestUfvk,
-        'blocks': const <Object?>[],
-      });
-      try {
-        final result = await _runTool([
-          'scan',
-          file.path,
-          '--network',
-          'regtest',
-          '--json',
-        ]);
-
-        expect(
-          result.exitCode,
-          0,
-          reason: 'stdout:\n${result.stdout}\nstderr:\n${result.stderr}',
-        );
-        final out = result.stdout as String;
-        final decoded =
-            jsonDecode(out.substring(out.indexOf('{'))) as Map<String, Object?>;
-        expect(decoded['scanned_blocks'], 0);
-        expect(decoded['discovered_notes'], 0);
-        expect(out, isNot(contains(_regtestUfvk)));
-      } finally {
-        file.parent.deleteSync(recursive: true);
-      }
-    });
-
-    test('dart run zcash_cli scan rejects a malformed JSON file without '
-        'echoing contents', () async {
-      const canary = 'scan-file-leak-canary';
-      final file = _writeTempScanInput(null, rawContents: '{ not json $canary');
-      try {
-        final result = await _runTool(['scan', file.path]);
-
-        expect(result.exitCode, 1);
-        final combined = '${result.stdout}${result.stderr}';
-        expect(combined, isNot(contains(canary)));
-      } finally {
-        file.parent.deleteSync(recursive: true);
-      }
-    });
-
-    test(
-      'dart run zcash_cli scan reports a missing file with exit code 1',
-      () async {
-        final result = await _runTool([
-          'scan',
-          '/nonexistent/zcash_cli_scan_input.json',
-        ]);
-
-        expect(result.exitCode, 1);
-        expect(result.stderr as String, contains('not found'));
-      },
-    );
   });
-}
-
-File _writeTempScanInput(Map<String, Object?>? content, {String? rawContents}) {
-  final dir = Directory.systemTemp.createTempSync('zcash_cli_scan');
-  final file = File('${dir.path}/scan_input.json');
-  file.writeAsStringSync(rawContents ?? jsonEncode(content));
-  return file;
 }
 
 String? _ufvkLine(String stdout) {
