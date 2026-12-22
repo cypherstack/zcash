@@ -21,11 +21,10 @@ void main() {
       zcashNativeSeedToViewingKeys,
       zcashNativeSeedToTransparentXpub,
       zcashNativeSeedToSaplingSpendingKey,
-      buildNativeOrchardTransaction,
-      buildNativeIronwoodTransaction,
+      fundRegtestWallet,
     ];
 
-    expect(surface, hasLength(16));
+    expect(surface, hasLength(15));
     expect(
       surface.toSet(),
       hasLength(surface.length),

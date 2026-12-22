@@ -57,8 +57,7 @@ pub extern "C" fn zcash_ffi_capabilities() -> *mut c_char {
                 "transparent_address_derivation": "supported",
                 "equihash_solver": "supported",
                 "orchard_receiver_exposure": "exposed",
-                "transparent_input_derivation": TRANSPARENT_INPUT_DERIVATION_STATUS,
-                "orchard_transaction_build": ORCHARD_TX_BUILD_STATUS,
+                "transparent_input_derivation": IRONWOOD_TX_BUILD_STATUS,
                 "ironwood_transaction_build": IRONWOOD_TX_BUILD_STATUS,
                 "zip318_scheduling": IRONWOOD_TX_BUILD_STATUS,
                 "zip318_engine": IRONWOOD_TX_BUILD_STATUS,
@@ -74,20 +73,6 @@ pub extern "C" fn zcash_ffi_capabilities() -> *mut c_char {
 const IRONWOOD_TX_BUILD_STATUS: &str = "unsupported";
 #[cfg(feature = "ironwood-tx-build")]
 const IRONWOOD_TX_BUILD_STATUS: &str = "supported";
-
-const TRANSPARENT_INPUT_DERIVATION_STATUS: &str = if cfg!(any(
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build",
-)) {
-    "supported"
-} else {
-    "unsupported"
-};
-
-#[cfg(not(feature = "orchard-tx-build"))]
-const ORCHARD_TX_BUILD_STATUS: &str = "unsupported";
-#[cfg(feature = "orchard-tx-build")]
-const ORCHARD_TX_BUILD_STATUS: &str = "experimental";
 
 /// # Safety
 ///
@@ -220,7 +205,7 @@ fn normalize_ufvk(raw: &str) -> String {
 /// lightwalletd tree state. `read_commitment_tree` takes a right leaf
 /// without a left one, which no tree has and on which the size of the tree
 /// panics, so this refuses it.
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build"))]
+#[cfg(feature = "ironwood-tx-build")]
 fn read_frontier<H: zcash_primitives::merkle_tree::HashSer, const DEPTH: u8>(
     bytes: &[u8],
 ) -> std::io::Result<incrementalmerkletree::frontier::CommitmentTree<H, DEPTH>> {
@@ -2329,41 +2314,6 @@ pub extern "C" fn zcash_ffi_read_transaction_memos(request_ptr: *const c_char) -
 }
 
 #[no_mangle]
-pub extern "C" fn zcash_ffi_build_orchard_transaction(request_ptr: *const c_char) -> *mut c_char {
-    ffi_guard(panic_json, || {
-        let request = match c_str_to_str(request_ptr) {
-            Ok(s) => s,
-            Err(FfiStringError::Null) => return json_err("null_pointer", "null request pointer"),
-            Err(FfiStringError::MalformedUtf8) => {
-                return json_err("malformed_utf8", "request is not valid UTF-8")
-            }
-        };
-
-        #[cfg(not(feature = "orchard-tx-build"))]
-        {
-            let _ = request;
-            json_err(
-                "experimental_feature_disabled",
-                "Orchard transaction building requires the experimental \
-             'orchard-tx-build' native feature, which is disabled in this build",
-            )
-        }
-
-        #[cfg(feature = "orchard-tx-build")]
-        {
-            let value: Value = match serde_json::from_str(request) {
-                Ok(v) => v,
-                Err(_) => return json_err("invalid_json", "request is not valid JSON"),
-            };
-            match orchard_build::build_orchard_transaction_json(&value) {
-                Ok(v) => json_success(v),
-                Err((category, message)) => json_err(&category, &message),
-            }
-        }
-    })
-}
-
-#[no_mangle]
 pub extern "C" fn zcash_ffi_plan_zip318_migration(request_ptr: *const c_char) -> *mut c_char {
     ffi_guard(panic_json, || {
         let request = match c_str_to_str(request_ptr) {
@@ -2399,7 +2349,7 @@ pub extern "C" fn zcash_ffi_plan_zip318_migration(request_ptr: *const c_char) ->
 }
 
 #[no_mangle]
-pub extern "C" fn zcash_ffi_build_ironwood_transaction(request_ptr: *const c_char) -> *mut c_char {
+pub extern "C" fn zcash_ffi_fund_regtest_wallet(request_ptr: *const c_char) -> *mut c_char {
     ffi_guard(panic_json, || {
         let request = match c_str_to_str(request_ptr) {
             Ok(s) => s,
@@ -2414,8 +2364,8 @@ pub extern "C" fn zcash_ffi_build_ironwood_transaction(request_ptr: *const c_cha
             let _ = request;
             json_err(
                 "experimental_feature_disabled",
-                "Ironwood transaction building requires the experimental \
-             'ironwood-tx-build' native feature, which is disabled in this build",
+                "Funding a regtest wallet requires the 'ironwood-tx-build' native \
+             feature, which is disabled in this build",
             )
         }
 
@@ -2425,7 +2375,7 @@ pub extern "C" fn zcash_ffi_build_ironwood_transaction(request_ptr: *const c_cha
                 Ok(v) => v,
                 Err(_) => return json_err("invalid_json", "request is not valid JSON"),
             };
-            match ironwood_build::build_ironwood_transaction_json(&value) {
+            match regtest_fund::fund(&value) {
                 Ok(v) => json_success(v),
                 Err((category, message)) => json_err(&category, &message),
             }
@@ -2433,10 +2383,7 @@ pub extern "C" fn zcash_ffi_build_ironwood_transaction(request_ptr: *const c_cha
     })
 }
 
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
-mod transparent_inputs;
-
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
+#[cfg(feature = "ironwood-tx-build")]
 mod prover_shims;
 
 /// Regtest with a movable NU6.3 height, so pre-activation Orchard notes can exist (ZIP 258).
@@ -2444,14 +2391,8 @@ mod staged_regtest;
 
 mod memo_read;
 
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build"))]
-mod recipient_expiry;
-
-#[cfg(feature = "orchard-tx-build")]
-mod orchard_build;
-
 #[cfg(feature = "ironwood-tx-build")]
-mod ironwood_build;
+mod regtest_fund;
 
 #[cfg(feature = "ironwood-tx-build")]
 mod zip318;

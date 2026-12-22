@@ -196,14 +196,9 @@ class ZcashFfiBindings {
         'zcash_ffi_read_transaction_memos',
       ).asFunction<Pointer<Utf8> Function(Pointer<Utf8>)>();
 
-  late final _buildOrchardTransaction =
+  late final _fundRegtestWallet =
       _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        'zcash_ffi_build_orchard_transaction',
-      ).asFunction<Pointer<Utf8> Function(Pointer<Utf8>)>();
-
-  late final _buildIronwoodTransaction =
-      _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        'zcash_ffi_build_ironwood_transaction',
+        'zcash_ffi_fund_regtest_wallet',
       ).asFunction<Pointer<Utf8> Function(Pointer<Utf8>)>();
 
   late final _planZip318Migration =
@@ -440,19 +435,10 @@ class ZcashFfiBindings {
     }
   }
 
-  String buildOrchardTransaction(String requestJson) {
+  String fundRegtestWallet(String requestJson) {
     final requestPtr = requestJson.toNativeUtf8();
     try {
-      return _takeString(_buildOrchardTransaction(requestPtr));
-    } finally {
-      calloc.free(requestPtr);
-    }
-  }
-
-  String buildIronwoodTransaction(String requestJson) {
-    final requestPtr = requestJson.toNativeUtf8();
-    try {
-      return _takeString(_buildIronwoodTransaction(requestPtr));
+      return _takeString(_fundRegtestWallet(requestPtr));
     } finally {
       calloc.free(requestPtr);
     }

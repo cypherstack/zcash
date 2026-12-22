@@ -1,3 +1,22 @@
+## 0.0.6
+
+- Needs `zcash` 0.0.12 (`zcash: ^0.0.12`).
+- **Breaking:** the standalone Orchard and Ironwood builders are removed. A
+  wallet builds and signs its payments with `delivery` of the wallet
+  database. Removed: `buildNativeOrchardTransaction`,
+  `buildNativeIronwoodTransaction`, `quoteNativeIronwoodFee`,
+  `encodeOrchardBuildRequest`, `encodeIronwoodBuildRequest`,
+  `orchardBuildRequestVersion`, `ironwoodBuildRequestVersion`,
+  `OrchardBuildOutput`, `OrchardAnchorSource`, `IronwoodBuildOutput`,
+  `IronwoodAnchorSource`, `IronwoodBuildSpendNote`,
+  `IronwoodBuildIronwoodSpendNote`, `TransparentBuildInput` and
+  `TransparentBuildOutput`. The native library no longer exports
+  `zcash_ffi_build_orchard_transaction` and
+  `zcash_ffi_build_ironwood_transaction`, and its `orchard-tx-build`
+  feature is gone.
+- `fundRegtestWallet` sends mined regtest coins to a shielded address, so
+  that a live test has notes to spend. It works on regtest only.
+
 ## 0.0.5
 
 - Needs `zcash` 0.0.11 (`zcash: ^0.0.11`).

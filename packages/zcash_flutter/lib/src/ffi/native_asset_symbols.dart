@@ -9,19 +9,14 @@ import 'package:ffi/ffi.dart';
 external int _zcashFfiAddressType(Pointer<Utf8> p0);
 
 @Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_build_ironwood_transaction',
+  symbol: 'zcash_ffi_fund_regtest_wallet',
 )
-external Pointer<Utf8> _zcashFfiBuildIronwoodTransaction(Pointer<Utf8> p0);
+external Pointer<Utf8> _zcashFfiFundRegtestWallet(Pointer<Utf8> p0);
 
 @Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
   symbol: 'zcash_ffi_plan_zip318_migration',
 )
 external Pointer<Utf8> _zcashFfiPlanZip318Migration(Pointer<Utf8> p0);
-
-@Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_build_orchard_transaction',
-)
-external Pointer<Utf8> _zcashFfiBuildOrchardTransaction(Pointer<Utf8> p0);
 
 @Native<Pointer<Utf8> Function()>(symbol: 'zcash_ffi_capabilities')
 external Pointer<Utf8> _zcashFfiCapabilities();
@@ -210,17 +205,13 @@ final Map<String, Pointer<Void> Function()> _addresses = {
       Native.addressOf<NativeFunction<Int32 Function(Pointer<Utf8>)>>(
         _zcashFfiAddressType,
       ).cast(),
-  'zcash_ffi_build_ironwood_transaction': () =>
+  'zcash_ffi_fund_regtest_wallet': () =>
       Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        _zcashFfiBuildIronwoodTransaction,
+        _zcashFfiFundRegtestWallet,
       ).cast(),
   'zcash_ffi_plan_zip318_migration': () =>
       Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
         _zcashFfiPlanZip318Migration,
-      ).cast(),
-  'zcash_ffi_build_orchard_transaction': () =>
-      Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        _zcashFfiBuildOrchardTransaction,
       ).cast(),
   'zcash_ffi_capabilities': () =>
       Native.addressOf<NativeFunction<Pointer<Utf8> Function()>>(

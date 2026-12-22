@@ -68,22 +68,6 @@ default = ["ironwood-tx-build"]
 # Test-only: allows `rng_seed`; without it builds refuse it (`rng_seed_not_permitted`).
 deterministic-build-rng = []
 
-# ZIP 258 closes Orchard at NU6.3; this builds pre-activation Orchard notes for ZIP 318 migration.
-orchard-tx-build = [
-    "dep:secp256k1",
-    "dep:sapling",
-    "dep:jubjub",
-    "dep:bls12_381",
-    "dep:rand",
-    "dep:rand_core",
-    "dep:rand_chacha",
-    "dep:orchard",
-    "dep:incrementalmerkletree",
-    "zcash_primitives/transparent-inputs",
-    "zcash_primitives/non-standard-fees",
-    "zcash_protocol/local-consensus",
-]
-
 ironwood-tx-build = [
     "dep:secp256k1",
     "dep:sapling",
@@ -102,7 +86,6 @@ ironwood-tx-build = [
     "zcash_client_backend/pczt",
     "zcash_client_sqlite/serde",
     "zcash_primitives/transparent-inputs",
-    "zcash_primitives/non-standard-fees",
     "zcash_protocol/local-consensus",
 ]
 

@@ -1,6 +1,5 @@
 //! Install Stack's checkpoint witnesses into the engine's pre-signed PCZT.
-use super::{err, BlockHeight, BuildError, BuildRng, SchedulingParams, Value};
-use crate::ironwood_build::read_hex_32;
+use super::{err, read_hex_32, BlockHeight, BuildError, BuildRng, SchedulingParams, Value};
 use orchard::{
     circuit::OrchardCircuitVersion,
     tree::{MerkleHashOrchard, MerklePath},

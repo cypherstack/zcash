@@ -1,3 +1,11 @@
+## 0.0.12
+
+- **Breaking:** the results of the standalone transaction builders are
+  removed with the builders of `zcash_flutter`: `IronwoodBuildResult`,
+  `IronwoodFeeQuote` and `OrchardBuildResult`. The wallet database builds
+  every payment.
+- **Breaking:** `NativeCapability.orchardTransactionBuild` is removed.
+
 ## 0.0.11
 
 - A wallet keeps its notes, witnesses, spends and sends in the encrypted

@@ -25,17 +25,13 @@ void main() {
         documented.statusFor(NativeCapability.orchardReceiverExposure),
         CapabilityStatus.exposed,
       );
-      expect(
-        documented.statusFor(NativeCapability.orchardTransactionBuild),
-        CapabilityStatus.unsupported,
-      );
     });
 
     test('parses native capability snapshots fail-closed', () {
       final parsed = NativeCapabilitySnapshot.fromJson({
         'capabilities': {
           'memo_read': 'supported',
-          'orchard_transaction_build': 'unsupported',
+          'ironwood_transaction_build': 'unsupported',
         },
       });
 
@@ -44,7 +40,7 @@ void main() {
         CapabilityStatus.supported,
       );
       expect(
-        parsed.statusFor(NativeCapability.orchardTransactionBuild),
+        parsed.statusFor(NativeCapability.ironwoodTransactionBuild),
         CapabilityStatus.unsupported,
       );
       expect(

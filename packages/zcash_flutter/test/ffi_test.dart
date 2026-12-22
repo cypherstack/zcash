@@ -9,19 +9,11 @@ import 'package:test/test.dart';
 import 'package:zcash_flutter/zcash_flutter.dart';
 
 import 'integration/harness.dart'
-    show kMinerReceiver, kMinerScript, kIronwoodProofMinerAddress;
-
-TransparentBuildInput _testInput(String txid) => TransparentBuildInput(
-  utxo: AddressUtxo(
-    address: kIronwoodProofMinerAddress,
-    txid: txid,
-    outputIndex: 0,
-    script: kMinerScript,
-    satoshis: 100000,
-    height: 1,
-  ),
-  receiver: kMinerReceiver,
-);
+    show
+        kIronwoodProofMinerAddress,
+        kIronwoodProofUnifiedAddress,
+        kMinerChildIndex,
+        kMinerScript;
 
 const _seed =
     '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
@@ -1005,640 +997,64 @@ void main() {
   );
 
   group(
-    'FFI Ironwood transaction build (experimental gate)',
+    'fundRegtestWallet',
     skip: _libAvailable ? false : 'ZCASH_FFI_LIB not set',
     () {
-      final inputs = [_testInput('22' * 32)];
-      const ironwoodOutput = IronwoodBuildOutput(
-        address: 'utest1notarealaddress',
-      );
-      const anchor = IronwoodAnchorSource.tree('');
-
-      // With the feature compiled in, the request passes the gate and fails
-      // on the placeholder address; without it, the gate refuses it.
-      String expectedRejection() =>
-          nativeCapabilities().statusFor(
-                NativeCapability.ironwoodTransactionBuild,
-              ) ==
-              CapabilityStatus.supported
-          ? 'invalid_output_address'
-          : 'experimental_feature_disabled';
-
-      test('throws without explicit experimental opt-in', () {
-        expect(
-          () => buildNativeIronwoodTransaction(
-            network: ZcashNetwork.testnet,
-            targetHeight: 4134000,
+      RegtestFunding fund({int satoshis = 60000, int activation = 1}) =>
+          fundRegtestWallet(
             seedHex: _seed,
-            anchor: anchor,
-            inputs: inputs,
-            ironwoodOutput: ironwoodOutput,
-          ),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              contains('experimental'),
-            ),
-          ),
-        );
-      });
-
-      test('opt-in reaches the compiled gate without echoing the seed', () {
-        expect(
-          () => buildNativeIronwoodTransaction(
-            network: ZcashNetwork.testnet,
-            targetHeight: 4134000,
-            seedHex: _seed,
-            anchor: anchor,
-            inputs: inputs,
-            ironwoodOutput: ironwoodOutput,
-            allowExperimentalIronwoodBuild: true,
-          ),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              allOf(contains(expectedRejection()), isNot(contains(_seed))),
-            ),
-          ),
-        );
-      });
-
-      test('the fee quote is gated exactly as the build is', () {
-        expect(
-          () => quoteNativeIronwoodFee(
-            network: ZcashNetwork.testnet,
-            targetHeight: 4134000,
-            seedHex: _seed,
-            anchor: anchor,
-            inputs: inputs,
-            ironwoodOutput: ironwoodOutput,
-          ),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              contains('experimental'),
-            ),
-          ),
-        );
-        expect(
-          () => quoteNativeIronwoodFee(
-            network: ZcashNetwork.testnet,
-            targetHeight: 4134000,
-            seedHex: _seed,
-            anchor: anchor,
-            inputs: inputs,
-            ironwoodOutput: ironwoodOutput,
-            allowExperimentalIronwoodBuild: true,
-          ),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              allOf(contains(expectedRejection()), isNot(contains(_seed))),
-            ),
-          ),
-        );
-      });
-    },
-  );
-
-  group(
-    'FFI Sapling notes of either scope',
-    skip: _libAvailable ? false : 'ZCASH_FFI_LIB not set',
-    () {
-      // Two notes of _seed's regtest account in one tree: the first to its
-      // change (internal) address, where Sapling change goes, the second to
-      // its default address.
-      final fixture =
-          jsonDecode(
-                File(
-                  'native/zcash-ffi/tests/fixtures/sapling_notes_of_both_scopes.json',
-                ).readAsStringSync(),
-              )
-              as Map<String, Object?>;
-      final saplingAnchor = fixture['sapling_anchor']! as String;
-      final ironwoodAnchor = fixture['ironwood_anchor']! as String;
-      final notes = [
-        for (final (index, note)
-            in (fixture['notes']! as List).cast<Map<String, Object?>>().indexed)
-          ZcashScannedNote(
-            height: 9,
-            tx: 'dd' * 32,
-            output: index,
-            value: note['value_zatoshis']! as int,
-            pool: 'sapling',
-            nullifier: note['nullifier']! as String,
-            commitmentPosition: note['commitment_position']! as int,
-            recipient: note['recipient']! as String,
-            rseed: note['rseed']! as String,
-            witness: note['witness']! as String,
-          ),
-      ];
-      Future<String> accountAddress() async => (await deriveAddress(
-        seedHex: _seed,
-        network: ZcashNetwork.regtest,
-      )).ua;
-
-      test('a note to the internal key is quoted as one to the external '
-          'key', () async {
-        final address = await accountAddress();
-        for (final spent in [
-          [notes[0]],
-          [notes[1]],
-          notes,
-        ]) {
-          final quote = quoteNativeIronwoodFee(
-            network: ZcashNetwork.regtest,
-            targetHeight: 10,
-            anchor: IronwoodAnchorSource.anchor(ironwoodAnchor),
-            inputs: const [],
-            saplingSpends: [
-              for (final note in spent)
-                IronwoodBuildSpendNote.fromScannedNote(
-                  note,
-                  anchorHex: saplingAnchor,
+            childIndex: kMinerChildIndex,
+            coins: [
+              for (final index in [0, 1])
+                AddressUtxo(
+                  address: kIronwoodProofMinerAddress,
+                  txid: '22' * 32,
+                  outputIndex: index,
+                  script: kMinerScript,
+                  satoshis: satoshis,
+                  height: 1,
                 ),
             ],
-            ironwoodOutput: IronwoodBuildOutput(address: address),
-            seedHex: _seed,
-            spendParamsPath: '/nonexistent/sapling-spend.params',
-            outputParamsPath: '/nonexistent/sapling-output.params',
-            allowExperimentalIronwoodBuild: true,
+            unifiedAddress: kIronwoodProofUnifiedAddress,
+            treeHex: '',
+            targetHeight: 10,
+            nu63ActivationHeight: activation,
           );
-          expect(quote.saplingSpends, spent.length);
-          expect(
-            quote.totalInputZatoshis,
-            spent.fold(0, (sum, note) => sum + note.value),
+
+      test('sends every coin, less the fee, to the pool of its height', () {
+        for (final (activation, version) in [
+          (11, ZcashTransactionVersion.v5),
+          (10, ZcashTransactionVersion.v6),
+        ]) {
+          final funding = fund(activation: activation);
+          expect(funding.feeZatoshis, 20000);
+          expect(funding.valueZatoshis, 100000);
+          final decoded = decodeNativeTransaction(
+            txHex: funding.transactionHex,
+            network: ZcashNetwork.regtest,
           );
+          expect(decoded.txid, funding.txid);
+          expect(decoded.version, version);
+          expect(decoded.transparent.vin, 2);
+          expect(decoded.orchard.present, activation == 11);
+          expect(decoded.ironwood.present, activation == 10);
         }
+      });
+
+      test('names the reason of a refusal and not the seed', () {
+        expect(
+          () => fund(satoshis: 5000),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('insufficient_funds'), isNot(contains(_seed))),
+            ),
+          ),
+        );
       });
     },
   );
-
-  group('Orchard build request shape (pre-NU6.3 setup path, no FFI)', () {
-    final inputs = [_testInput('22' * 32)];
-
-    Map<String, Object?> decode(String json) =>
-        (jsonDecode(json) as Map).cast<String, Object?>();
-
-    test('emits a versioned envelope with the tree as the anchor source', () {
-      final request = decode(
-        encodeOrchardBuildRequest(
-          seedHex: _seed,
-          network: 'regtest',
-          targetHeight: 10,
-          anchor: const OrchardAnchorSource.tree(''),
-          inputs: inputs,
-          orchardOutput: const OrchardBuildOutput(address: 'uregtest1x'),
-        ),
-      );
-      expect(request['orchard_build_version'], orchardBuildRequestVersion);
-      expect(request['network'], 'regtest');
-      expect(request['target_height'], 10);
-      expect(request['orchard_tree'], '');
-      expect(request.containsKey('orchard_anchor'), isFalse);
-      expect(request.containsKey('fee_zatoshis'), isFalse);
-      expect(request.containsKey('rng_seed'), isFalse);
-      expect(request['orchard_output'], {'address': 'uregtest1x'});
-      expect(request['outputs'], isEmpty);
-    });
-
-    test('preserves every Ironwood recipient output', () {
-      final request = decode(
-        encodeIronwoodBuildRequest(
-          network: 'regtest',
-          targetHeight: 10,
-          anchor: const IronwoodAnchorSource.tree(''),
-          inputs: inputs,
-          ironwoodOutput: const IronwoodBuildOutput(
-            address: 'uregtest1first',
-            valueZatoshis: 20000,
-          ),
-          additionalIronwoodOutputs: const [
-            IronwoodBuildOutput(
-              address: 'uregtest1second',
-              valueZatoshis: 30000,
-              memoHex: 'abcd',
-            ),
-          ],
-        ),
-      );
-
-      expect(request['ironwood_outputs'], [
-        {'address': 'uregtest1first', 'value_zatoshis': 20000},
-        {'address': 'uregtest1second', 'value_zatoshis': 30000, 'memo': 'abcd'},
-      ]);
-      expect(request.containsKey('ironwood_output'), isFalse);
-    });
-
-    test('emits a directly supplied anchor instead of a tree', () {
-      final request = decode(
-        encodeOrchardBuildRequest(
-          seedHex: _seed,
-          network: 'main',
-          targetHeight: 3400000,
-          anchor: OrchardAnchorSource.anchor('cd' * 32),
-          inputs: inputs,
-          orchardOutput: const OrchardBuildOutput(address: 'u1x'),
-        ),
-      );
-      expect(request['orchard_anchor'], 'cd' * 32);
-      expect(request.containsKey('orchard_tree'), isFalse);
-    });
-
-    test('carries transparent change, an explicit value, fee, and expiry', () {
-      final request = decode(
-        encodeOrchardBuildRequest(
-          seedHex: _seed,
-          network: 'regtest',
-          targetHeight: 10,
-          anchor: const OrchardAnchorSource.tree('abcd'),
-          inputs: inputs,
-          outputs: const [
-            TransparentBuildOutput(address: 'tmchange', valueZatoshis: 30000),
-          ],
-          expiryHeight: 60,
-          feeZatoshis: 12000,
-          rngSeedHex: '0a' * 32,
-          orchardOutput: OrchardBuildOutput(
-            address: 'uregtest1x',
-            valueZatoshis: 58000,
-            memoHex: 'aabb',
-            outgoingViewingKeyHex: '33' * 32,
-          ),
-        ),
-      );
-      expect(request['expiry_height'], 60);
-      expect(request['fee_zatoshis'], 12000);
-      expect(request['rng_seed'], '0a' * 32);
-      expect(request['outputs'], [
-        {'address': 'tmchange', 'value_zatoshis': 30000},
-      ]);
-      expect(request['orchard_output'], {
-        'address': 'uregtest1x',
-        'value_zatoshis': 58000,
-        'memo': 'aabb',
-        'outgoing_viewing_key': '33' * 32,
-      });
-    });
-
-    test('carries a staged regtest activation height when one is declared', () {
-      // ZIP 258 closes the pool at NU6.3; on regtest only the caller knows H.
-      final request = decode(
-        encodeOrchardBuildRequest(
-          seedHex: _seed,
-          network: 'regtest',
-          targetHeight: 50,
-          anchor: const OrchardAnchorSource.tree(''),
-          inputs: inputs,
-          regtestNu63ActivationHeight: 100,
-          orchardOutput: const OrchardBuildOutput(address: 'uregtest1x'),
-        ),
-      );
-      expect(request['regtest_nu63_activation_height'], 100);
-
-      final without = decode(
-        encodeOrchardBuildRequest(
-          seedHex: _seed,
-          network: 'regtest',
-          targetHeight: 50,
-          anchor: const OrchardAnchorSource.tree(''),
-          inputs: inputs,
-          orchardOutput: const OrchardBuildOutput(address: 'uregtest1x'),
-        ),
-      );
-      expect(without.containsKey('regtest_nu63_activation_height'), isFalse);
-    });
-
-    test('the Orchard builder requires an explicit opt-in', () {
-      expect(
-        () => buildNativeOrchardTransaction(
-          seedHex: _seed,
-          network: ZcashNetwork.regtest,
-          targetHeight: 10,
-          anchor: const OrchardAnchorSource.tree(''),
-          inputs: inputs,
-          orchardOutput: const OrchardBuildOutput(address: 'uregtest1x'),
-        ),
-        throwsA(
-          isA<StateError>().having(
-            (error) => error.message,
-            'message',
-            allOf(
-              contains('allowExperimentalOrchardBuild'),
-              contains('orchard-tx-build'),
-              isNot(contains(_seed)),
-            ),
-          ),
-        ),
-      );
-    });
-  });
-
-  group('Ironwood build request shape (no FFI)', () {
-    final inputs = [_testInput('22' * 32)];
-
-    Map<String, Object?> decode(String json) =>
-        (jsonDecode(json) as Map).cast<String, Object?>();
-
-    test('emits a versioned envelope with the tree as the anchor source', () {
-      final request = decode(
-        encodeIronwoodBuildRequest(
-          network: 'regtest',
-          targetHeight: 10,
-          anchor: const IronwoodAnchorSource.tree('abcd'),
-          inputs: inputs,
-          ironwoodOutput: const IronwoodBuildOutput(address: 'uregtest1x'),
-        ),
-      );
-      expect(request['ironwood_build_version'], ironwoodBuildRequestVersion);
-      expect(request['network'], 'regtest');
-      expect(request['target_height'], 10);
-      expect(request['ironwood_tree'], 'abcd');
-      expect(request.containsKey('ironwood_anchor'), isFalse);
-      expect(request.containsKey('fee_zatoshis'), isFalse);
-      expect(request.containsKey('rng_seed'), isFalse);
-      expect(request['ironwood_output'], {'address': 'uregtest1x'});
-      expect(request['outputs'], isEmpty);
-    });
-
-    test('asks for the internal address, and no address of its own, for an '
-        'output to the internal address', () {
-      final request = decode(
-        encodeIronwoodBuildRequest(
-          network: 'regtest',
-          targetHeight: 10,
-          anchor: const IronwoodAnchorSource.tree('abcd'),
-          inputs: inputs,
-          ironwoodOutput: const IronwoodBuildOutput.internal(
-            valueZatoshis: 90000,
-            memoHex: 'aa',
-          ),
-          seedHex: _seed,
-        ),
-      );
-      expect(request['ironwood_output'], {
-        'to_internal': true,
-        'value_zatoshis': 90000,
-        'memo': 'aa',
-      });
-      expect(const IronwoodBuildOutput.internal().isInternal, isTrue);
-      expect(
-        const IronwoodBuildOutput(address: 'uregtest1x').isInternal,
-        isFalse,
-      );
-    });
-
-    test('carries the current time only when one is given', () {
-      String encode({int? currentUnixTime}) => encodeIronwoodBuildRequest(
-        network: 'regtest',
-        targetHeight: 10,
-        anchor: const IronwoodAnchorSource.tree(''),
-        inputs: inputs,
-        ironwoodOutput: const IronwoodBuildOutput(address: 'uregtest1x'),
-        currentUnixTime: currentUnixTime,
-      );
-      expect(decode(encode()).containsKey('current_unix_time'), isFalse);
-      expect(
-        decode(encode(currentUnixTime: 1800000000))['current_unix_time'],
-        1800000000,
-      );
-      expect(
-        decode(
-          encodeOrchardBuildRequest(
-            seedHex: _seed,
-            network: 'regtest',
-            targetHeight: 10,
-            anchor: const OrchardAnchorSource.tree(''),
-            inputs: inputs,
-            orchardOutput: const OrchardBuildOutput(address: 'uregtest1x'),
-            currentUnixTime: 1800000000,
-          ),
-        )['current_unix_time'],
-        1800000000,
-      );
-    });
-
-    test('carries a staged regtest activation height when one is declared', () {
-      final request = decode(
-        encodeIronwoodBuildRequest(
-          network: 'regtest',
-          targetHeight: 120,
-          anchor: const IronwoodAnchorSource.tree(''),
-          inputs: inputs,
-          regtestNu63ActivationHeight: 100,
-          ironwoodOutput: const IronwoodBuildOutput(address: 'uregtest1x'),
-        ),
-      );
-      expect(request['regtest_nu63_activation_height'], 100);
-    });
-
-    test('emits a directly supplied anchor instead of a tree', () {
-      final request = decode(
-        encodeIronwoodBuildRequest(
-          network: 'main',
-          targetHeight: 3428143,
-          anchor: IronwoodAnchorSource.anchor('cd' * 32),
-          inputs: inputs,
-          ironwoodOutput: const IronwoodBuildOutput(address: 'u1x'),
-        ),
-      );
-      expect(request['ironwood_anchor'], 'cd' * 32);
-      expect(request.containsKey('ironwood_tree'), isFalse);
-    });
-
-    test('emits Sapling spends with the seed and MPC parameter paths', () {
-      final request = decode(
-        encodeIronwoodBuildRequest(
-          network: 'regtest',
-          targetHeight: 10,
-          anchor: const IronwoodAnchorSource.tree(''),
-          inputs: const [],
-          saplingSpends: [
-            IronwoodBuildSpendNote(
-              valueZatoshis: 100000,
-              recipientAddress: 'zregtest1note',
-              rseedHex: '2a' * 32,
-              witnessHex: 'aabbcc',
-              anchorHex: '55' * 32,
-            ),
-          ],
-          seedHex: '00' * 32,
-          account: 3,
-          spendParamsPath: '/params/sapling-spend.params',
-          outputParamsPath: '/params/sapling-output.params',
-          ironwoodOutput: const IronwoodBuildOutput(address: 'uregtest1x'),
-        ),
-      );
-      expect(request['inputs'], isEmpty);
-      expect(request['sapling_spends'], [
-        {
-          'value_zatoshis': 100000,
-          'recipient': 'zregtest1note',
-          'rseed': '2a' * 32,
-          'witness': 'aabbcc',
-          'anchor': '55' * 32,
-        },
-      ]);
-      expect(request['seed'], '00' * 32);
-      expect(request['account'], 3);
-      expect(request['spend_params_path'], '/params/sapling-spend.params');
-      expect(request['output_params_path'], '/params/sapling-output.params');
-    });
-
-    test('omits Sapling fields entirely for a transparent-only build', () {
-      final request = decode(
-        encodeIronwoodBuildRequest(
-          network: 'regtest',
-          targetHeight: 10,
-          anchor: const IronwoodAnchorSource.tree(''),
-          inputs: inputs,
-          ironwoodOutput: const IronwoodBuildOutput(address: 'uregtest1x'),
-        ),
-      );
-      expect(request.containsKey('sapling_spends'), isFalse);
-      expect(request.containsKey('seed'), isFalse);
-      expect(request.containsKey('account'), isFalse);
-      expect(request.containsKey('spend_params_path'), isFalse);
-    });
-
-    test('emits value, memo, viewing key, fee, seed, and change outputs', () {
-      final request = decode(
-        encodeIronwoodBuildRequest(
-          network: 'regtest',
-          targetHeight: 10,
-          anchor: const IronwoodAnchorSource.tree(''),
-          inputs: inputs,
-          ironwoodOutput: IronwoodBuildOutput(
-            address: 'uregtest1x',
-            valueZatoshis: 58000,
-            memoHex: 'aabb',
-            outgoingViewingKeyHex: '33' * 32,
-          ),
-          outputs: const [
-            TransparentBuildOutput(address: 'tmChange', valueZatoshis: 30000),
-          ],
-          feeZatoshis: 12000,
-          rngSeedHex: '44' * 32,
-        ),
-      );
-      expect(request['ironwood_tree'], '');
-      expect(request['fee_zatoshis'], 12000);
-      expect(request['rng_seed'], '44' * 32);
-      expect(request['ironwood_output'], {
-        'address': 'uregtest1x',
-        'value_zatoshis': 58000,
-        'memo': 'aabb',
-        'outgoing_viewing_key': '33' * 32,
-      });
-      expect(request['outputs'], [
-        {'address': 'tmChange', 'value_zatoshis': 30000},
-      ]);
-    });
-
-    test('omits Orchard fields entirely for a non-migration build', () {
-      final request = decode(
-        encodeIronwoodBuildRequest(
-          network: 'regtest',
-          targetHeight: 10,
-          anchor: const IronwoodAnchorSource.tree(''),
-          inputs: inputs,
-          ironwoodOutput: const IronwoodBuildOutput(address: 'uregtest1x'),
-        ),
-      );
-      expect(request.containsKey('orchard_spends'), isFalse);
-      expect(request.containsKey('orchard_change_zatoshis'), isFalse);
-      expect(request.containsKey('ironwood_spends'), isFalse);
-      expect(request.containsKey('ironwood_change_zatoshis'), isFalse);
-      expect(request.containsKey('expiry_height'), isFalse);
-    });
-
-    test('emits an Ironwood spend with change and no ZIP 318 fields', () {
-      final request = decode(
-        encodeIronwoodBuildRequest(
-          network: 'regtest',
-          targetHeight: 10,
-          anchor: IronwoodAnchorSource.anchor('55' * 32),
-          inputs: const [],
-          ironwoodSpends: [
-            IronwoodBuildIronwoodSpendNote(
-              valueZatoshis: 1000000,
-              recipientAddress: 'uregtest1note',
-              rseedHex: '2a' * 32,
-              rhoHex: '3b' * 32,
-              witnessHex: 'aabbcc',
-              anchorHex: '55' * 32,
-            ),
-          ],
-          ironwoodChangeZatoshis: 250000,
-          seedHex: '00' * 32,
-          ironwoodOutput: const IronwoodBuildOutput(address: 'uregtest1x'),
-        ),
-      );
-      expect(request['ironwood_spends'], [
-        {
-          'value_zatoshis': 1000000,
-          'recipient': 'uregtest1note',
-          'rseed': '2a' * 32,
-          'rho': '3b' * 32,
-          'note_version': 'v3',
-          'witness': 'aabbcc',
-          'anchor': '55' * 32,
-        },
-      ]);
-      expect(request['ironwood_change_zatoshis'], 250000);
-      expect(request['ironwood_anchor'], '55' * 32);
-      expect(request.containsKey('orchard_spends'), isFalse);
-      expect(request.containsKey('expiry_height'), isFalse);
-    });
-
-    test('builds an Ironwood spend entry from a scanned note', () {
-      final note = ZcashScannedNote(
-        height: 3428400,
-        tx: 'aa' * 32,
-        output: 0,
-        value: 900000,
-        pool: 'ironwood',
-        recipient: 'uregtest1note',
-        rseed: '2a' * 32,
-        rho: '3b' * 32,
-        noteVersion: 'v3',
-        witness: 'aabbcc',
-      );
-
-      final spend = IronwoodBuildIronwoodSpendNote.fromScannedNote(
-        note,
-        anchorHex: '77' * 32,
-      );
-      expect(spend.valueZatoshis, 900000);
-      expect(spend.rhoHex, '3b' * 32);
-      expect(spend.noteVersion, 'v3');
-      expect(spend.anchorHex, '77' * 32);
-
-      final orchardNote = ZcashScannedNote(
-        height: 3428400,
-        tx: 'aa' * 32,
-        output: 0,
-        value: 900000,
-        pool: 'orchard',
-        recipient: 'uregtest1note',
-        rseed: '2a' * 32,
-        rho: '3b' * 32,
-        noteVersion: 'v2',
-        witness: 'aabbcc',
-      );
-      expect(
-        () => IronwoodBuildIronwoodSpendNote.fromScannedNote(
-          orchardNote,
-          anchorHex: '77' * 32,
-        ),
-        throwsA(isA<ArgumentError>()),
-      );
-    });
-  });
 
   group('ZcashNetwork', () {
     test('maps each network to the label the native exports take', () {

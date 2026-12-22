@@ -1,52 +1,24 @@
 #![cfg(all(
-    any(feature = "ironwood-tx-build", feature = "orchard-tx-build",),
+    feature = "ironwood-tx-build",
     not(feature = "deterministic-build-rng")
 ))]
 
 use std::ffi::{CStr, CString};
 
-use serde_json::Value;
-
-// A caller `rng_seed` is refused (`rng_seed_not_permitted`) unless the crate is built
-// with `deterministic-build-rng`.
-
-fn call(
-    f: extern "C" fn(*const std::os::raw::c_char) -> *mut std::os::raw::c_char,
-    request: &str,
-) -> Value {
+/// A caller's `rng_seed` makes a migration plan reproducible, so only a library built with
+/// `deterministic-build-rng` takes one.
+#[test]
+fn a_plan_refuses_a_seed_without_the_test_feature() {
+    let request = format!(
+        r#"{{"network":"regtest","regtest_nu63_activation_height":1,"tip_height":10,
+             "note_values":[1000000],"rng_seed":"{}"}}"#,
+        "0a".repeat(32),
+    );
     let request = CString::new(request).unwrap();
-    let ptr = f(request.as_ptr());
+    let ptr = zcash_ffi::zcash_ffi_plan_zip318_migration(request.as_ptr());
     let out = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_owned();
     unsafe { zcash_ffi::zcash_ffi_free_string(ptr) };
-    serde_json::from_str(&out).unwrap()
-}
-
-#[test]
-#[cfg(feature = "ironwood-tx-build")]
-fn ironwood_build_refuses_a_seed_without_the_test_feature() {
-    let request = format!(
-        r#"{{"ironwood_build_version":1,"network":"regtest","target_height":10,
-             "ironwood_tree":"","rng_seed":"{seed}",
-             "inputs":[],
-             "ironwood_output":{{"address":"uregtest1"}}}}"#,
-        seed = "0a".repeat(32),
-    );
-    let v = call(zcash_ffi::zcash_ffi_build_ironwood_transaction, &request);
-    assert_eq!(v["status"], "error", "{v}");
-    assert_eq!(v["category"], "rng_seed_not_permitted", "{v}");
-}
-
-#[test]
-#[cfg(feature = "orchard-tx-build")]
-fn orchard_build_refuses_a_seed_without_the_test_feature() {
-    let request = format!(
-        r#"{{"orchard_build_version":1,"network":"regtest","target_height":10,
-             "orchard_tree":"","rng_seed":"{seed}",
-             "inputs":[],
-             "orchard_output":{{"address":"uregtest1"}}}}"#,
-        seed = "0a".repeat(32),
-    );
-    let v = call(zcash_ffi::zcash_ffi_build_orchard_transaction, &request);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["status"], "error", "{v}");
     assert_eq!(v["category"], "rng_seed_not_permitted", "{v}");
 }

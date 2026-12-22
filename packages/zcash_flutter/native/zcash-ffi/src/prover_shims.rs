@@ -1,47 +1,51 @@
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
+#[cfg(feature = "ironwood-tx-build")]
 pub enum BuildRng {
     Os(rand_core::UnwrapErr<rand::rngs::SysRng>),
+    #[cfg(any(test, feature = "deterministic-build-rng"))]
     Deterministic(Box<rand_chacha::ChaCha20Rng>),
 }
 
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
+#[cfg(feature = "ironwood-tx-build")]
 impl BuildRng {
     pub fn os() -> Self {
         Self::Os(rand_core::UnwrapErr(rand::rngs::SysRng))
     }
 }
 
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
+#[cfg(feature = "ironwood-tx-build")]
 impl rand_core::TryRng for BuildRng {
     type Error = core::convert::Infallible;
 
     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         match self {
             BuildRng::Os(r) => r.try_next_u32(),
+            #[cfg(any(test, feature = "deterministic-build-rng"))]
             BuildRng::Deterministic(r) => r.try_next_u32(),
         }
     }
     fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
         match self {
             BuildRng::Os(r) => r.try_next_u64(),
+            #[cfg(any(test, feature = "deterministic-build-rng"))]
             BuildRng::Deterministic(r) => r.try_next_u64(),
         }
     }
     fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
         match self {
             BuildRng::Os(r) => r.try_fill_bytes(dest),
+            #[cfg(any(test, feature = "deterministic-build-rng"))]
             BuildRng::Deterministic(r) => r.try_fill_bytes(dest),
         }
     }
 }
 
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
+#[cfg(feature = "ironwood-tx-build")]
 impl rand_core::TryCryptoRng for BuildRng {}
 
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build"))]
+#[cfg(feature = "ironwood-tx-build")]
 pub struct NoProver;
 
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build"))]
+#[cfg(feature = "ironwood-tx-build")]
 impl sapling::prover::SpendProver for NoProver {
     type Proof = sapling::bundle::GrothProofBytes;
 
@@ -71,7 +75,7 @@ impl sapling::prover::SpendProver for NoProver {
     }
 }
 
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build"))]
+#[cfg(feature = "ironwood-tx-build")]
 impl sapling::prover::OutputProver for NoProver {
     type Proof = sapling::bundle::GrothProofBytes;
 

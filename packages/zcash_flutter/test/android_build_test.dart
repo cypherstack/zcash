@@ -54,7 +54,7 @@ void main() {
         '--locked',
         '--no-default-features',
         '--features',
-        'ironwood-tx-build,orchard-tx-build',
+        'ironwood-tx-build',
       ]),
     );
   });

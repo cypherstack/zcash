@@ -5,7 +5,6 @@ void main() {
   test('the production wallet profile enables every wallet capability', () {
     expect(productionWalletNativeFeatureProfile.cargoFeatures, {
       'ironwood-tx-build',
-      'orchard-tx-build',
     });
   });
 
@@ -13,7 +12,7 @@ void main() {
     expect(productionWalletNativeFeatureProfile.cargoArguments, [
       '--no-default-features',
       '--features',
-      'ironwood-tx-build,orchard-tx-build',
+      'ironwood-tx-build',
     ]);
   });
 

@@ -24,8 +24,6 @@ export 'src/models/proposal.dart';
 export 'src/models/lightwalletd_scan_source.dart';
 export 'src/models/chain_reorg.dart';
 export 'src/models/wallet_sync_state.dart';
-export 'src/models/orchard_build.dart';
-export 'src/models/ironwood_build.dart';
 export 'src/models/ironwood_notes.dart';
 export 'src/models/sapling_notes.dart';
 export 'src/models/orchard_notes.dart';

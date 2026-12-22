@@ -8,8 +8,7 @@ import 'package:zcash_flutter/zcash_flutter.dart';
 
 import 'harness.dart';
 
-// Needs an Ironwood-aware ZEBRA_BIN and a ZCASH_FFI_LIB with orchard-tx-build
-// and ironwood-tx-build.
+// Needs an Ironwood-aware ZEBRA_BIN and a ZCASH_FFI_LIB.
 void main() {
   // The height-1 coinbase matures at 101; NU6.3 is staged at 130.
   final consensusSchedule = ZebraConsensusSchedule.stagedNu63(
@@ -78,35 +77,26 @@ void main() {
           reason: 'this transaction can only exist on the pre-activation side',
         );
 
-        final treeState = await harness!.client.getTreeState('$tip');
-        final built = buildNativeOrchardTransaction(
-          network: ZcashNetwork.regtest,
-          targetHeight: tip + 1,
-          regtestNu63ActivationHeight: nu63Activation,
-          anchor: OrchardAnchorSource.tree(treeState.orchard?.finalState ?? ''),
-          seedHex: kMinerSeedHex,
-          inputs: [
-            TransparentBuildInput(utxo: coinbase!, receiver: kMinerReceiver),
-          ],
-          orchardOutput: const OrchardBuildOutput(
-            address: kIronwoodProofUnifiedAddress,
-          ),
-          allowExperimentalOrchardBuild: true,
+        final built = await buildMinerShield(
+          harness!,
+          coins: [coinbase!],
+          nu63Activation: nu63Activation,
           bindings: ffi,
         );
+        expect(built.valueZatoshis, coinbase!.satoshis - built.feeZatoshis);
 
-        expect(built.isConsensusValid, isTrue);
-        expect(built.version, 'v5');
+        final decoded = decodeNativeTransaction(
+          txHex: built.transactionHex,
+          network: ZcashNetwork.regtest,
+          bindings: ffi,
+        );
+        expect(decoded.version, ZcashTransactionVersion.v5);
         expect(
-          built.consensusBranchId,
+          decoded.consensusBranchId,
           'nu6.2',
           reason: 'below activation the chain is on NU6.2, and so must this be',
         );
-        expect(built.orchardActions, 2);
-        expect(
-          built.orchardOutputZatoshis,
-          coinbase!.satoshis - built.feeZatoshis,
-        );
+        expect(decoded.orchard.actions, 2);
         preActivationTxHex = built.transactionHex;
         preActivationTxid = built.txid;
 
@@ -176,32 +166,22 @@ void main() {
             .toList();
         expect(spendable, isNotEmpty, reason: 'need a second matured coinbase');
 
-        final treeState = await harness!.client.getTreeState('$tip');
-        final built = buildNativeIronwoodTransaction(
-          network: ZcashNetwork.regtest,
-          targetHeight: tip + 1,
-          regtestNu63ActivationHeight: nu63Activation,
-          anchor: IronwoodAnchorSource.tree(
-            treeState.ironwood?.finalState ?? '',
-          ),
-          seedHex: kMinerSeedHex,
-          inputs: [
-            TransparentBuildInput(
-              utxo: spendable.first,
-              receiver: kMinerReceiver,
-            ),
-          ],
-          ironwoodOutput: const IronwoodBuildOutput(
-            address: kIronwoodProofUnifiedAddress,
-          ),
-          allowExperimentalIronwoodBuild: true,
+        final built = await buildMinerShield(
+          harness!,
+          coins: [spendable.first],
+          nu63Activation: nu63Activation,
           bindings: ffi,
         );
 
-        expect(built.version, 'v6');
-        expect(built.consensusBranchId, 'nu6.3');
-        expect(built.ironwoodActions, 2);
-        expect(built.isConsensusValid, isTrue);
+        final decoded = decodeNativeTransaction(
+          txHex: built.transactionHex,
+          network: ZcashNetwork.regtest,
+          bindings: ffi,
+        );
+        expect(decoded.version, ZcashTransactionVersion.v6);
+        expect(decoded.consensusBranchId, 'nu6.3');
+        expect(decoded.ironwood.actions, 2);
+        expect(decoded.orchard.present, isFalse);
 
         final txid = await harness!.client.sendRawTransaction(
           built.transactionHex,
@@ -220,47 +200,6 @@ void main() {
         );
       },
     );
-
-    test('no Orchard output can be created after activation', () async {
-      if (harness == null) {
-        fail('the live Zebra harness did not start');
-      }
-      final tip = await harness!.client.getBlockCount();
-      expect(
-        () => buildNativeOrchardTransaction(
-          network: ZcashNetwork.regtest,
-          targetHeight: tip + 1,
-          regtestNu63ActivationHeight: nu63Activation,
-          anchor: const OrchardAnchorSource.tree(''),
-          seedHex: kMinerSeedHex,
-          inputs: [
-            TransparentBuildInput(
-              utxo: AddressUtxo(
-                address: kIronwoodProofMinerAddress,
-                txid: '22' * 32,
-                outputIndex: 0,
-                script: kMinerScript,
-                satoshis: 100000,
-                height: 1,
-              ),
-              receiver: kMinerReceiver,
-            ),
-          ],
-          orchardOutput: const OrchardBuildOutput(
-            address: kIronwoodProofUnifiedAddress,
-          ),
-          allowExperimentalOrchardBuild: true,
-          bindings: ffi,
-        ),
-        throwsA(
-          isA<StateError>().having(
-            (e) => e.message,
-            'message',
-            contains('orchard_pool_closed'),
-          ),
-        ),
-      );
-    });
   }, skip: enabled ? false : 'needs ZEBRA_INTEGRATION and ZCASH_FFI_LIB');
 }
 

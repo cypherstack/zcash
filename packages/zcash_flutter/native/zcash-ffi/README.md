@@ -9,7 +9,6 @@ Features:
 
 | Feature | Default | Enables |
 |---|---|---|
-| `ironwood-tx-build` | yes | `zcash_ffi_build_ironwood_transaction`, ZIP 318 planning, timing and fees |
-| `orchard-tx-build` | no | `zcash_ffi_build_orchard_transaction` (before NU6.3 only) |
-| `deterministic-build-rng` | no | accepts `rng_seed` in build requests (tests only) |
+| `ironwood-tx-build` | yes | the wallet database, ZIP 318 planning, timing and fees, and `zcash_ffi_fund_regtest_wallet` |
+| `deterministic-build-rng` | no | accepts `rng_seed` in a ZIP 318 plan request (tests only) |
 The minimum Rust version is 1.91.

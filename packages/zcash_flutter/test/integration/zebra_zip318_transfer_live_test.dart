@@ -39,28 +39,16 @@ void main() {
         final coin = (await zebra.client.getAddressUtxos([
           kIronwoodProofMinerAddress,
         ])).firstWhere((utxo) => utxo.height <= fundingTip - 100);
-        final funded = buildNativeOrchardTransaction(
-          network: ZcashNetwork.regtest,
-          targetHeight: fundingTip + 1,
-          regtestNu63ActivationHeight: nu63Activation,
-          anchor: OrchardAnchorSource.tree(
-            (await zebra.client.getTreeState(
-                  '$fundingTip',
-                )).orchard?.finalState ??
-                '',
-          ),
-          seedHex: kMinerSeedHex,
-          inputs: [TransparentBuildInput(utxo: coin, receiver: kMinerReceiver)],
-          orchardOutput: const OrchardBuildOutput(
-            address: kIronwoodProofUnifiedAddress,
-          ),
-          allowExperimentalOrchardBuild: true,
+        final funded = await buildMinerShield(
+          zebra,
+          coins: [coin],
+          nu63Activation: nu63Activation,
         );
         await zebra.mineAcceptedTransaction(
           await zebra.client.sendRawTransaction(funded.transactionHex),
         );
         final orchardHeight = await zebra.client.getBlockCount();
-        final orchardValue = funded.orchardOutputZatoshis;
+        final orchardValue = funded.valueZatoshis;
 
         lightwalletd = await LightwalletdHarness.start(
           backend: LightwalletdBackend.zebra(rpcPort: zebra.rpcPort),

@@ -6,13 +6,9 @@ enum NativeCapability {
   equihashSolver('equihash_solver'),
   orchardReceiverExposure('orchard_receiver_exposure'),
 
-  /// Builders derive transparent input keys from the account and receiver
-  /// path and check the previous output script before signing.
+  /// The wallet derives transparent input keys from the account and receiver
+  /// path and checks the previous output script before signing.
   transparentInputDerivation('transparent_input_derivation'),
-
-  /// ZIP 258: permanently off after NU6.3; only creates pre-activation
-  /// notes for a ZIP 318 migration proof.
-  orchardTransactionBuild('orchard_transaction_build'),
 
   ironwoodTransactionBuild('ironwood_transaction_build'),
   zip318Scheduling('zip318_scheduling'),
@@ -44,7 +40,6 @@ class NativeCapabilitySnapshot {
     NativeCapability.equihashSolver: CapabilityStatus.supported,
     NativeCapability.orchardReceiverExposure: CapabilityStatus.exposed,
     NativeCapability.transparentInputDerivation: CapabilityStatus.supported,
-    NativeCapability.orchardTransactionBuild: CapabilityStatus.unsupported,
     NativeCapability.ironwoodTransactionBuild: CapabilityStatus.supported,
     NativeCapability.zip318Scheduling: CapabilityStatus.supported,
     NativeCapability.zip318Engine: CapabilityStatus.supported,

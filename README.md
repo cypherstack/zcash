@@ -40,7 +40,7 @@ cd packages/zcash_flutter
 dart test -j 1 test/integration/zebra_spend_material_live_test.dart
 dart test -j 1 test/integration/zebra_zip318_transfer_live_test.dart
 
-# This one needs a library of its own.
+# This one opens a library by its path.
 export ZCASH_FFI_LIB=/path/to/libzcash_ffi.dylib
 dart test -j 1 test/integration/zebra_ironwood_live_test.dart
 ```
@@ -50,11 +50,4 @@ library than the hook's: a ZIP 318 plan is previewed in the library the bindings
 load and committed in the one the wallet database loads, and a plan is known
 only to the library that previewed it.
 
-Build `ZCASH_FFI_LIB` with
-`cargo build --release --features orchard-tx-build`.
-
-Two native tests of a Sapling move in `native/zcash-ffi/src/tests.rs` skip unless
-`ZCASH_SAPLING_SPEND_PARAMS` and `ZCASH_SAPLING_OUTPUT_PARAMS` name the Sapling
-parameters: the concatenated `sapling-spend-{1..5}.params` from
-the `wagyu-zcash-parameters-{1..5}` crates (sha256 `8e48ffd2…c13`) and
-`sapling-output-1.params` from `wagyu-zcash-parameters-6` (sha256 `2f0ebbcb…0e4`).
+Build `ZCASH_FFI_LIB` with `cargo build --release`.

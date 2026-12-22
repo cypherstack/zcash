@@ -22,11 +22,7 @@ const kMinerSeedHex =
 
 const kIronwoodProofMinerAddress = 'tmMPghEcqAviimPwXKJy7tmHqd6hVbw2Z6U';
 const kMinerScript = '76a9148019c50aa498a81609f5940f02e13a4b674fbc6288ac';
-const kMinerReceiver = ZcashTransparentReceiver(
-  address: kIronwoodProofMinerAddress,
-  scope: ZcashTransparentReceiverScope.external,
-  childIndex: 10000,
-);
+const kMinerChildIndex = 10000;
 
 /// ZIP 229 adds no Ironwood address encoding, so it serves both pools.
 const kIronwoodProofUnifiedAddress =
@@ -34,31 +30,25 @@ const kIronwoodProofUnifiedAddress =
     'verjfdnsx3p028x2pykav0q2vvp0hu3nk3z72vh2adxjgvp34y47zc2efx98pqvqsp9k30j7cq'
     '9vwx09g9ukzfqxzzcm6sm5qt7l0md4t66uj4fxntqk7mlgy4az57rkk6xwu0ag53g5j2h9rz';
 
-/// A transaction that sweeps the miner's [coins] into Ironwood at
-/// [kIronwoodProofUnifiedAddress], priced by the builder. A coinbase output
-/// may only be shielded whole, which a sweep with no transparent output does.
-Future<IronwoodBuildResult> buildMinerShield(
+/// A transaction that sweeps the miner's [coins] into the shielded pool that
+/// is open at the next block, at [kIronwoodProofUnifiedAddress].
+Future<RegtestFunding> buildMinerShield(
   ZebraHarness harness, {
   required Iterable<AddressUtxo> coins,
   required int nu63Activation,
   ZcashFfiBindings? bindings,
 }) async {
   final tip = await harness.client.getBlockCount();
-  final treeState = await harness.client.getTreeState('$tip');
-  return buildNativeIronwoodTransaction(
-    network: ZcashNetwork.regtest,
-    targetHeight: tip + 1,
-    regtestNu63ActivationHeight: nu63Activation,
-    anchor: IronwoodAnchorSource.tree(treeState.ironwood?.finalState ?? ''),
-    inputs: [
-      for (final coin in coins)
-        TransparentBuildInput(utxo: coin, receiver: kMinerReceiver),
-    ],
-    ironwoodOutput: const IronwoodBuildOutput(
-      address: kIronwoodProofUnifiedAddress,
-    ),
+  final trees = await harness.client.getTreeState('$tip');
+  final tree = tip + 1 < nu63Activation ? trees.orchard : trees.ironwood;
+  return fundRegtestWallet(
     seedHex: kMinerSeedHex,
-    allowExperimentalIronwoodBuild: true,
+    childIndex: kMinerChildIndex,
+    coins: coins,
+    unifiedAddress: kIronwoodProofUnifiedAddress,
+    treeHex: tree?.finalState ?? '',
+    targetHeight: tip + 1,
+    nu63ActivationHeight: nu63Activation,
     bindings: bindings,
   );
 }

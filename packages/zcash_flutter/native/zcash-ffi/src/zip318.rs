@@ -4,24 +4,58 @@
 pub(crate) mod fees;
 mod lifecycle;
 #[cfg(test)]
+mod notes;
+#[cfg(test)]
 mod prover;
 mod spacing;
 #[cfg(test)]
 mod storage;
 
-#[cfg(test)]
-use super::ironwood_build::{decode_orchard_notes, parse_orchard_family_spends};
-use super::ironwood_build::{err, regtest_params, zatoshis, BuildError};
 use super::prover_shims::BuildRng;
+#[cfg(test)]
+use notes::{decode_orchard_notes, parse_orchard_family_spends};
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use zcash_pool_migration::engine::{plan_migration, MigrationBackend, MigrationError};
 use zcash_pool_migration::preparation::{PrepInput, PrepOutput};
 use zcash_pool_migration::scheduling::{draw_anchor_boundary, AnchorGrid, SchedulingParams};
 use zcash_protocol::consensus::{BlockHeight, Network, NetworkType, NetworkUpgrade, Parameters};
+use zcash_protocol::local_consensus::LocalNetwork;
 use zcash_protocol::value::Zatoshis;
 use zcash_protocol::zip318::{expiry_height, BlockSpacing};
 use zip32::AccountId;
+
+type BuildError = (String, String);
+
+fn err(category: &str, message: &str) -> BuildError {
+    (category.to_string(), message.to_string())
+}
+
+/// Regtest with NU6.3 at its first block unless a request places it.
+fn regtest_params(nu6_3: Option<u32>) -> LocalNetwork {
+    super::staged_regtest::params(nu6_3.or(Some(1)))
+}
+
+fn zatoshis(value: u64, field: &str) -> Result<Zatoshis, BuildError> {
+    Zatoshis::from_u64(value)
+        .map_err(|_| err("invalid_request", &format!("{field} is out of range")))
+}
+
+#[cfg(any(test, feature = "deterministic-build-rng"))]
+fn read_hex_32(value: &Value, field: &str, category: &str) -> Result<[u8; 32], BuildError> {
+    let s = value
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| err("invalid_request", &format!("{field} must be a hex string")))?;
+    let bytes =
+        hex::decode(s.trim()).map_err(|_| err(category, &format!("{field} is not valid hex")))?;
+    if bytes.len() != 32 {
+        return Err(err(category, &format!("{field} must be 32 bytes")));
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
 
 fn read_network(request: &Value) -> Result<NetworkType, BuildError> {
     let label = request
@@ -53,7 +87,7 @@ fn read_rng(request: &Value) -> Result<BuildRng, BuildError> {
         Some(_) => {
             use rand_chacha::rand_core::SeedableRng;
             Ok(BuildRng::Deterministic(Box::new(
-                rand_chacha::ChaCha20Rng::from_seed(super::ironwood_build::read_hex_32(
+                rand_chacha::ChaCha20Rng::from_seed(read_hex_32(
                     request,
                     "rng_seed",
                     "invalid_rng_seed",

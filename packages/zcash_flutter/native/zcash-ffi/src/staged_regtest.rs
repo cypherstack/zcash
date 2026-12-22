@@ -12,12 +12,12 @@ pub(crate) fn params(nu6_3: Option<u32>) -> LocalNetwork {
     }
 }
 
-#[cfg(all(test, any(feature = "orchard-tx-build", feature = "ironwood-tx-build")))]
+#[cfg(all(test, feature = "ironwood-tx-build"))]
 pub(crate) fn nu7_params() -> LocalNetwork {
     LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))]).expect("one activation")
 }
 
-#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
+#[cfg(feature = "ironwood-tx-build")]
 pub(crate) fn read_activation_height(
     request: &serde_json::Value,
     network: zcash_protocol::consensus::NetworkType,

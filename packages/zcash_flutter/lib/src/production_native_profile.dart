@@ -17,17 +17,10 @@ class ZcashNativeFeatureProfile {
 }
 
 const productionWalletNativeFeatureProfile = ZcashNativeFeatureProfile(
-  cargoFeatures: {
-    'ironwood-tx-build',
-    // Required by staged regtest wallets to create the pre-NU6.3 Orchard
-    // source note that ZIP 318 later migrates. The native builder itself
-    // remains consensus-gated and refuses Orchard outputs after activation.
-    'orchard-tx-build',
-  },
+  cargoFeatures: {'ironwood-tx-build'},
   requiredCapabilities: {
     NativeCapability.unifiedAddressDerivation,
     NativeCapability.transparentAddressDerivation,
-    NativeCapability.orchardTransactionBuild,
     NativeCapability.transparentInputDerivation,
     NativeCapability.ironwoodTransactionBuild,
     NativeCapability.zip318Scheduling,

@@ -35,10 +35,6 @@ void main() {
         capabilities.statusFor(NativeCapability.encryptedWalletDb),
         CapabilityStatus.supported,
       );
-      expect(
-        capabilities.statusFor(NativeCapability.orchardTransactionBuild),
-        CapabilityStatus.experimental,
-      );
     });
 
     test('derives deterministic regtest UFVK and address components', () {
