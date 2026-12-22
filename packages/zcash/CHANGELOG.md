@@ -1,3 +1,114 @@
+## 0.0.11
+
+- A wallet keeps its notes, witnesses, spends and sends in the encrypted
+  wallet database of `zcash_flutter` 0.0.5, which is librustzcash's
+  `zcash_client_sqlite`. What did that work in Dart is removed. The
+  package keeps the node clients, the value objects that the database's
+  answers are read into, and the regtest block tools.
+- **Breaking:** the zcashd wallet client is removed: `ZcashdWalletClient`,
+  `ZcashdWalletException`, `ZcashdReceiverType`, `ZImportKeyResult`,
+  `ZSendRecipient`, `ZcashOperationStatus`, `ZcashTotalBalance` and
+  `ShieldCoinbaseResult`. zcashd is deprecated, and a test chain is funded
+  through `ZebraClient` and `BlockAssembler`.
+- **Breaking:** the send planning, note selection and broadcast of a
+  wallet that held its own notes are removed. The wallet database chooses
+  the notes of a payment, proves, signs and records it.
+  - Ironwood: `IronwoodSendPlan`, `IronwoodPaymentPlan`,
+    `IronwoodPaymentBatchPlan`, `IronwoodPreparedSend`,
+    `IronwoodPreparedPayment`, `IronwoodPreparedPayments`,
+    `IronwoodInputSelection`, `IronwoodNoteReservations`,
+    `IronwoodSendException`, `IronwoodSendRefusal`,
+    `IronwoodBroadcastReceipt`, `IronwoodPaymentBroadcastReceipt`,
+    `IronwoodBroadcastException`, `IronwoodBroadcastRefusal`,
+    `broadcastIronwoodSend` and `broadcastIronwoodPayment`.
+  - Sapling: `SaplingSendPlan`, `SaplingPaymentPlan`,
+    `SaplingPreparedSend`, `SaplingPreparedPayment`,
+    `SaplingInputSelection`, `SaplingNoteReservations`,
+    `SaplingSelectionException`, `SaplingSelectionRefusal`,
+    `SaplingSendException`, `SaplingSendRefusal`,
+    `SaplingBroadcastReceipt`, `SaplingBroadcastException`,
+    `SaplingBroadcastRefusal`, `broadcastSaplingSend`, `SaplingBuildResult`
+    and `SaplingFeeQuote`.
+  - Transparent: `TransparentInputSelection`,
+    `TransparentSelectionException`, `TransparentSelectionRefusal` and
+    `TransparentBuildResult`.
+  - `IronwoodPendingSendState` loses `addPrepared`, `addPreparedPayment`,
+    `addPreparedPayments`, `addPreparedSaplingPayment`,
+    `requireBroadcastable`, `requireBroadcastablePayment`,
+    `requireBroadcastablePayments` and
+    `requireBroadcastableSaplingPayment`. `reserveWalletPayment` records a
+    payment the wallet database prepared, without its signed bytes.
+  - `IronwoodBuildResult` loses `spendsOrchard`, `orchardSpends`,
+    `orchardActions`, `orchardInputZatoshis`, `orchardChangeOutputs`,
+    `orchardChangeZatoshis`, `keptOrchardChange` and `zip318Canonical`,
+    and `IronwoodFeeQuote` loses `orchardSpends`: the Ironwood builder
+    spends no Orchard note.
+- **Breaking:** the standalone compact-block scanner, its sync driver and
+  the witness material read for a spend are removed. The wallet database
+  scans the blocks it is given and keeps its own witnesses.
+  - `ZcashChainSync`, `ZcashSyncOutcome`, `ZcashSyncAdvanced`,
+    `ZcashSyncCaughtUp`, `ZcashSyncReorged`, `ZcashSyncWitnessing`,
+    `CompactBlockScanInput`, `ScanInputEnvelope`,
+    `encodeCompactBlocksForScan`, `encodeVersionedCompactBlocksForScan`,
+    `ZcashSubtreeRoots`, `ZcashWatchedNullifiers`, `ZcashTrackedWitnesses`,
+    `ZcashCompactBlockConversion`, `ZcashConvertedBlock`,
+    `ZcashCommitmentTreeSizes`, `ZcashSpendMaterial`,
+    `ZcashSpendMaterialRequest` and `ZcashSpendNoteIdentity`.
+  - `ZcashWalletSyncState` loses `syncThrough`, `defaultWitnessDepth`,
+    `witnessedThrough`, `witnessedBlockHash`, `keepIronwoodWitnesses` and
+    `forgetIronwoodWitnesses`. `minedHistory` holds the history the wallet
+    database gave.
+  - `ZcashLightwalletdSyncCursor` loses `scanInputFor`. `advance` checks
+    that a range follows the cursor, as before.
+  - `ZcashLightwalletdScanSource` loses `toScanInputs`, `toScanEntries`,
+    `blockHashAt`, `saplingOutputs`, `orchardActions`, `requireParityWith`,
+    `requireSaplingParity`, `requireOrchardParity` and
+    `requireIronwoodParity`.
+  - `SaplingNoteStore`, `OrchardNoteStore` and `IronwoodNoteStore` lose
+    `watchSet` and `nullifiersToWatch`, and `IronwoodNoteStore` loses
+    `replaceWitnesses`.
+  - `ZcashScanResult` loses `fromJson`, `fromRawJson` and
+    `advancedWitnesses`, and `ZcashScannedNote`, `ZcashObservedSpend` and
+    `ZcashScanBlockDiagnostic` lose `fromJson`: no scan answers in that
+    form.
+- **Breaking:** the ZIP 318 planning in Dart is removed. The migration
+  engine of `zcash_flutter` plans, times and signs a migration.
+  - `Zip318Schedule`, `Zip318ScheduledTransfer`, `Zip318TransferPlan`,
+    `Zip318PreparationSchedule`, `Zip318Decomposition`,
+    `Zip318Denominations`, `Zip318FundingSelection`,
+    `Zip318ConsentChecklist`, `Zip318BroadcastSession`,
+    `Zip318AnchorSelection`, `Zip318BoundaryAnchors`,
+    `Zip318AnchorException`, `Zip318AnchorRefusal`, `Zip318PlanException`
+    and `Zip318PlanRefusal`.
+  - `Zip318Parameters` keeps the activation heights and gains `network`.
+    It loses `isProvisional`, `nu63ActivationHeightOr`,
+    `denomCapZatoshis`, `meanDelayBlocks`, `maxDelayBlocks`,
+    `prepMeanDelayBlocks`, `prepMaxDelayBlocks`, `prepMiningMarginBlocks`,
+    `prepActionsPerTransaction`, `expiryModulusBlocks`,
+    `anchorBoundaryModulus` and `anchorAgeCapBoundaries`.
+    `Zip318BlockSpacing` loses `advance` and `uniform`.
+- **Breaking:** the capability matrix is removed: `ShieldedCapability`,
+  `ShieldedCapabilityMatrix`, `CapabilitySurface`, `ShieldedPool`,
+  `OrchardDataClassifier`, `OrchardParsedOnlyClassification` and
+  `OrchardParsedDataSurface`. `NativeCapabilitySnapshot` reports what a
+  native library can do.
+- **Breaking:** `NativeCapability` loses `saplingScan`,
+  `orchardCompactBlockParsing`, `orchardNoteDiscovery`,
+  `ironwoodNoteDiscovery`, `saplingTransactionBuild` and
+  `transparentTransactionBuild`, and gains `encryptedWalletDb`,
+  `transactionRules`, `transparentInputDerivation`, `zip318Engine` and
+  `zip318Scheduling`. `CapabilityStatus` loses `gated` and `parsedOnly`.
+  A snapshot refuses a key it does not know, so this version reads the
+  capabilities of the native library of `zcash_flutter` 0.0.5 and not of
+  an earlier one.
+- `ZcashTransactionHistory.fromWallet` reads the history rows of the
+  wallet database. `ZcashHistoryEntry` gains `zip318Kind`, the database's
+  classification of a ZIP 318 migration step, with `poolCrossingValue`
+  and `ironwoodReceived`.
+- `ZcashTransactionVersion` gains `v7`, and
+  `ZcashTransparentBundleSummary.hasPq` says that a transaction has
+  post-quantum inputs or outputs, which the summary's lists leave out.
+
 ## 0.0.10
 
 - `zcashAddressIsTransparent` decodes the address: a P2PKH or P2SH address
