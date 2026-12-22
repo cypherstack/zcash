@@ -17,11 +17,7 @@ pub(crate) fn nu7_params() -> LocalNetwork {
     LocalNetwork::new(&[(NetworkUpgrade::Nu7, BlockHeight::from_u32(1))]).expect("one activation")
 }
 
-#[cfg(any(
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build",
-    feature = "sapling-spend-build"
-))]
+#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
 pub(crate) fn read_activation_height(
     request: &serde_json::Value,
     network: zcash_protocol::consensus::NetworkType,

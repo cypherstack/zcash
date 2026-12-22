@@ -66,6 +66,118 @@ fn a_reopened_wallet_requires_the_original_key_and_identity() {
     }
 }
 
+/// Fields of a compact block that upstream's scan reads without checking
+/// them, and panics on when they are malformed.
+#[cfg(feature = "ironwood-tx-build")]
+#[test]
+fn a_scan_refuses_malformed_compact_block_fields() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use prost::Message;
+    use serde_json::json;
+    use zcash_client_backend::proto::compact_formats::{CompactBlock, CompactOrchardAction};
+    use zcash_client_backend::scanning::testing::fake_compact_block;
+    use zcash_ffi::wallet_db::access;
+    use zcash_keys::keys::UnifiedSpendingKey;
+    use zcash_primitives::block::BlockHash;
+    use zcash_protocol::consensus::{BlockHeight, MainNetwork};
+    use zcash_protocol::value::Zatoshis;
+
+    fn short_action() -> CompactOrchardAction {
+        CompactOrchardAction {
+            nullifier: vec![3; 32],
+            cmx: vec![4; 31],
+            ephemeral_key: vec![5; 32],
+            ciphertext: vec![6; 52],
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let key = [21; 32];
+    let viewing = UnifiedSpendingKey::from_seed(&MainNetwork, &[42; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key();
+    let ufvk = viewing.encode(&MainNetwork).unwrap();
+    let prior = json!({"height":419199,"hash":"00".repeat(32)});
+    let handle = access(
+        &json!({"op":"create","path":dir.path().join("wallet.db"),"wallet":"fixture","network":"main","fingerprint":fingerprint(&ufvk)}),
+        &key,
+    )
+    .unwrap()["handle"]
+        .clone();
+    access(
+        &json!({"op":"initialize","handle":handle,"ufvk":ufvk,"birthday":prior}),
+        &key,
+    )
+    .unwrap();
+
+    let chain = || {
+        let dfvk = viewing.sapling().expect("the account has a Sapling key");
+        let first = fake_compact_block(
+            BlockHeight::from_u32(419200),
+            BlockHash([0; 32]),
+            sapling::Nullifier([1; 32]),
+            dfvk,
+            Zatoshis::from_u64(5_000).unwrap(),
+            false,
+            Some((0, 0)),
+        );
+        let mut second = fake_compact_block(
+            BlockHeight::from_u32(419201),
+            BlockHash([0; 32]),
+            sapling::Nullifier([2; 32]),
+            dfvk,
+            Zatoshis::from_u64(9_000).unwrap(),
+            false,
+            Some((2, 0)),
+        );
+        second.prev_hash = first.hash.clone();
+        [first, second]
+    };
+    let scan = |blocks: &[CompactBlock; 2]| {
+        access(
+            &json!({
+                "op":"scan","handle":handle,"prior":prior,
+                "blocks":[
+                    STANDARD.encode(blocks[0].encode_to_vec()),
+                    STANDARD.encode(blocks[1].encode_to_vec()),
+                ],
+            }),
+            &key,
+        )
+    };
+    let cases: [(&str, usize, fn(&mut CompactBlock)); 11] = [
+        ("height above u32::MAX", 0, |b| {
+            b.height = u64::from(u32::MAX) + 1
+        }),
+        ("31-byte block hash", 0, |b| b.hash.truncate(31)),
+        ("31-byte block hash", 1, |b| b.hash.truncate(31)),
+        ("31-byte parent hash", 1, |b| b.prev_hash.truncate(31)),
+        ("no parent hash", 1, |b| b.prev_hash.clear()),
+        ("31-byte txid", 1, |b| b.vtx[1].txid.truncate(31)),
+        ("no txid", 0, |b| b.vtx[0].txid.clear()),
+        ("transaction index above u16::MAX", 1, |b| {
+            b.vtx[1].index = u64::from(u16::MAX) + 1
+        }),
+        ("31-byte Sapling note commitment", 1, |b| {
+            b.vtx[1].outputs[0].cmu.truncate(31)
+        }),
+        ("31-byte Orchard note commitment", 1, |b| {
+            b.vtx[1].actions.push(short_action())
+        }),
+        ("31-byte Ironwood note commitment", 1, |b| {
+            b.vtx[1].ironwood_actions.push(short_action())
+        }),
+    ];
+    for (case, at, damage) in cases {
+        let mut blocks = chain();
+        damage(&mut blocks[at]);
+        assert!(scan(&blocks).is_err(), "{case}");
+        let info = access(&json!({"op":"info","handle":handle}), &key).unwrap();
+        assert!(info["scanned"].is_null(), "{case}: {info}");
+    }
+    assert_eq!(scan(&chain()).unwrap()["scanned"], 419201);
+}
+
 #[cfg(feature = "ironwood-tx-build")]
 #[test]
 fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {

@@ -1,9 +1,5 @@
 #![cfg(all(
-    any(
-        feature = "ironwood-tx-build",
-        feature = "orchard-tx-build",
-        feature = "sapling-spend-build"
-    ),
+    any(feature = "ironwood-tx-build", feature = "orchard-tx-build",),
     not(feature = "deterministic-build-rng")
 ))]
 
@@ -51,22 +47,6 @@ fn orchard_build_refuses_a_seed_without_the_test_feature() {
         seed = "0a".repeat(32),
     );
     let v = call(zcash_ffi::zcash_ffi_build_orchard_transaction, &request);
-    assert_eq!(v["status"], "error", "{v}");
-    assert_eq!(v["category"], "rng_seed_not_permitted", "{v}");
-}
-
-#[test]
-#[cfg(feature = "sapling-spend-build")]
-fn sapling_build_refuses_a_seed_without_the_test_feature() {
-    let request = format!(
-        r#"{{"sapling_build_version":1,"network":"regtest","target_height":10,
-             "fee_zatoshis":10000,"seed":"{seed}","rng_seed":"{rng_seed}",
-             "inputs":[],
-             "outputs":[{{"address":"zregtestsapling1"}}]}}"#,
-        seed = "00".repeat(32),
-        rng_seed = "0a".repeat(32),
-    );
-    let v = call(zcash_ffi::zcash_ffi_build_sapling_transaction, &request);
     assert_eq!(v["status"], "error", "{v}");
     assert_eq!(v["category"], "rng_seed_not_permitted", "{v}");
 }

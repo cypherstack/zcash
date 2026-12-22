@@ -39,7 +39,7 @@ cd packages/zcash_flutter && dart test -j 1 test/integration/zebra_ironwood_live
 ```
 
 Build `ZCASH_FFI_LIB` with
-`cargo build --release --features "orchard-tx-build sapling-spend-build transparent-tx-build"`.
+`cargo build --release --features orchard-tx-build`.
 The Sapling parameters are the concatenated `sapling-spend-{1..5}.params` from
 the `wagyu-zcash-parameters-{1..5}` crates (sha256 `8e48ffd2…c13`) and
 `sapling-output-1.params` from `wagyu-zcash-parameters-6` (sha256 `2f0ebbcb…0e4`).

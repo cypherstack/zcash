@@ -6,8 +6,6 @@ void main() {
     expect(productionWalletNativeFeatureProfile.cargoFeatures, {
       'ironwood-tx-build',
       'orchard-tx-build',
-      'sapling-spend-build',
-      'transparent-tx-build',
     });
   });
 
@@ -15,8 +13,7 @@ void main() {
     expect(productionWalletNativeFeatureProfile.cargoArguments, [
       '--no-default-features',
       '--features',
-      'ironwood-tx-build,orchard-tx-build,sapling-spend-build,'
-          'transparent-tx-build',
+      'ironwood-tx-build,orchard-tx-build',
     ]);
   });
 
@@ -66,7 +63,7 @@ void main() {
           in productionWalletNativeFeatureProfile.requiredCapabilities)
         capability: CapabilityStatus.supported,
       NativeCapability.encryptedWalletDb: CapabilityStatus.unsupported,
-      NativeCapability.saplingTransactionBuild: CapabilityStatus.unsupported,
+      NativeCapability.ironwoodTransactionBuild: CapabilityStatus.unsupported,
     });
 
     expect(
@@ -78,7 +75,7 @@ void main() {
               'missingCapabilities',
               containsAll({
                 NativeCapability.encryptedWalletDb,
-                NativeCapability.saplingTransactionBuild,
+                NativeCapability.ironwoodTransactionBuild,
               }),
             )
             .having(
@@ -86,7 +83,7 @@ void main() {
               'message',
               allOf(
                 contains('encrypted_wallet_db'),
-                contains('sapling_transaction_build'),
+                contains('ironwood_transaction_build'),
               ),
             ),
       ),

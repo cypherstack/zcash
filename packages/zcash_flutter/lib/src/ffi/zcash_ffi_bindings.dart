@@ -186,16 +186,6 @@ class ZcashFfiBindings {
         'zcash_ffi_transaction_txid',
       ).asFunction<Pointer<Utf8> Function(Pointer<Utf8>)>();
 
-  late final _buildTransparentTransaction =
-      _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        'zcash_ffi_build_transparent_transaction',
-      ).asFunction<Pointer<Utf8> Function(Pointer<Utf8>)>();
-
-  late final _buildSaplingTransaction =
-      _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        'zcash_ffi_build_sapling_transaction',
-      ).asFunction<Pointer<Utf8> Function(Pointer<Utf8>)>();
-
   late final _readNoteMemo =
       _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
         'zcash_ffi_read_note_memo',
@@ -429,24 +419,6 @@ class ZcashFfiBindings {
       return _takeString(_transactionTxid(txPtr));
     } finally {
       calloc.free(txPtr);
-    }
-  }
-
-  String buildTransparentTransaction(String requestJson) {
-    final requestPtr = requestJson.toNativeUtf8();
-    try {
-      return _takeString(_buildTransparentTransaction(requestPtr));
-    } finally {
-      calloc.free(requestPtr);
-    }
-  }
-
-  String buildSaplingTransaction(String requestJson) {
-    final requestPtr = requestJson.toNativeUtf8();
-    try {
-      return _takeString(_buildSaplingTransaction(requestPtr));
-    } finally {
-      calloc.free(requestPtr);
     }
   }
 

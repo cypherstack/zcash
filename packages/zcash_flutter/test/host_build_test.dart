@@ -95,8 +95,7 @@ void main() {
         '--locked',
         '--no-default-features',
         '--features',
-        'ironwood-tx-build,orchard-tx-build,sapling-spend-build,'
-            'transparent-tx-build',
+        'ironwood-tx-build,orchard-tx-build',
       ]),
     );
   });

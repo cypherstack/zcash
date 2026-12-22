@@ -23,16 +23,6 @@ external Pointer<Utf8> _zcashFfiPlanZip318Migration(Pointer<Utf8> p0);
 )
 external Pointer<Utf8> _zcashFfiBuildOrchardTransaction(Pointer<Utf8> p0);
 
-@Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_build_sapling_transaction',
-)
-external Pointer<Utf8> _zcashFfiBuildSaplingTransaction(Pointer<Utf8> p0);
-
-@Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_build_transparent_transaction',
-)
-external Pointer<Utf8> _zcashFfiBuildTransparentTransaction(Pointer<Utf8> p0);
-
 @Native<Pointer<Utf8> Function()>(symbol: 'zcash_ffi_capabilities')
 external Pointer<Utf8> _zcashFfiCapabilities();
 
@@ -231,14 +221,6 @@ final Map<String, Pointer<Void> Function()> _addresses = {
   'zcash_ffi_build_orchard_transaction': () =>
       Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
         _zcashFfiBuildOrchardTransaction,
-      ).cast(),
-  'zcash_ffi_build_sapling_transaction': () =>
-      Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        _zcashFfiBuildSaplingTransaction,
-      ).cast(),
-  'zcash_ffi_build_transparent_transaction': () =>
-      Native.addressOf<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
-        _zcashFfiBuildTransparentTransaction,
       ).cast(),
   'zcash_ffi_capabilities': () =>
       Native.addressOf<NativeFunction<Pointer<Utf8> Function()>>(

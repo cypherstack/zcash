@@ -21,8 +21,6 @@ export 'src/models/scan.dart';
 export 'src/models/shielded_capability.dart';
 export 'src/models/spend.dart';
 export 'src/models/proposal.dart';
-export 'src/models/transparent_build.dart';
-export 'src/models/sapling_build.dart';
 export 'src/models/lightwalletd_scan_source.dart';
 export 'src/models/chain_reorg.dart';
 export 'src/models/wallet_sync_state.dart';

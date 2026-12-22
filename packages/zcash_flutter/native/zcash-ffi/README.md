@@ -10,8 +10,6 @@ Features:
 | Feature | Default | Enables |
 |---|---|---|
 | `ironwood-tx-build` | yes | `zcash_ffi_build_ironwood_transaction`, ZIP 318 planning, timing and fees |
-| `transparent-tx-build` | no | `zcash_ffi_build_transparent_transaction` |
-| `sapling-spend-build` | no | `zcash_ffi_build_sapling_transaction`, Sapling witnesses |
 | `orchard-tx-build` | no | `zcash_ffi_build_orchard_transaction` (before NU6.3 only) |
 | `deterministic-build-rng` | no | accepts `rng_seed` in build requests (tests only) |
 The minimum Rust version is 1.91.

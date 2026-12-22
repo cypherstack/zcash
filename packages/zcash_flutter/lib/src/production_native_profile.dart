@@ -23,16 +23,12 @@ const productionWalletNativeFeatureProfile = ZcashNativeFeatureProfile(
     // source note that ZIP 318 later migrates. The native builder itself
     // remains consensus-gated and refuses Orchard outputs after activation.
     'orchard-tx-build',
-    'sapling-spend-build',
-    'transparent-tx-build',
   },
   requiredCapabilities: {
     NativeCapability.unifiedAddressDerivation,
     NativeCapability.transparentAddressDerivation,
     NativeCapability.orchardTransactionBuild,
-    NativeCapability.transparentTransactionBuild,
     NativeCapability.transparentInputDerivation,
-    NativeCapability.saplingTransactionBuild,
     NativeCapability.ironwoodTransactionBuild,
     NativeCapability.zip318Scheduling,
     NativeCapability.zip318Engine,

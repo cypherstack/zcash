@@ -5,12 +5,10 @@ enum NativeCapability {
   transparentAddressDerivation('transparent_address_derivation'),
   equihashSolver('equihash_solver'),
   orchardReceiverExposure('orchard_receiver_exposure'),
-  transparentTransactionBuild('transparent_transaction_build'),
 
   /// Builders derive transparent input keys from the account and receiver
   /// path and check the previous output script before signing.
   transparentInputDerivation('transparent_input_derivation'),
-  saplingTransactionBuild('sapling_transaction_build'),
 
   /// ZIP 258: permanently off after NU6.3; only creates pre-activation
   /// notes for a ZIP 318 migration proof.
@@ -45,9 +43,7 @@ class NativeCapabilitySnapshot {
     NativeCapability.transparentAddressDerivation: CapabilityStatus.supported,
     NativeCapability.equihashSolver: CapabilityStatus.supported,
     NativeCapability.orchardReceiverExposure: CapabilityStatus.exposed,
-    NativeCapability.transparentTransactionBuild: CapabilityStatus.unsupported,
     NativeCapability.transparentInputDerivation: CapabilityStatus.supported,
-    NativeCapability.saplingTransactionBuild: CapabilityStatus.unsupported,
     NativeCapability.orchardTransactionBuild: CapabilityStatus.unsupported,
     NativeCapability.ironwoodTransactionBuild: CapabilityStatus.supported,
     NativeCapability.zip318Scheduling: CapabilityStatus.supported,

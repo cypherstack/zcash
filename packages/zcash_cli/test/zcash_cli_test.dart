@@ -72,11 +72,7 @@ void main() {
       );
       expect(
         stdout,
-        contains('capability transparent_transaction_build: experimental'),
-      );
-      expect(
-        stdout,
-        contains('capability sapling_transaction_build: experimental'),
+        contains('capability ironwood_transaction_build: supported'),
       );
       expect(stdout, isNot(contains(_seed)));
       expect(stdout, isNot(contains('uview')));

@@ -861,6 +861,25 @@ fn tree_state(birthday: &Value, network: &str) -> ResultOf<TreeState> {
     Ok(prior)
 }
 
+/// The fields of a compact block that upstream's scan reads without checking
+/// them, and panics on when they are malformed. Every block has a parent
+/// hash, the genesis block too.
+fn compact_block_fields_are_well_formed(block: &CompactBlock) -> bool {
+    block.height <= u64::from(u32::MAX)
+        && block.hash.len() == 32
+        && block.prev_hash.len() == 32
+        && block.vtx.iter().all(|tx| {
+            tx.txid.len() == 32
+                && tx.index <= u64::from(u16::MAX)
+                && tx.outputs.iter().all(|out| out.cmu.len() == 32)
+                && tx
+                    .actions
+                    .iter()
+                    .chain(&tx.ironwood_actions)
+                    .all(|action| action.cmx.len() == 32)
+        })
+}
+
 struct Batch(Vec<CompactBlock>);
 
 impl Batch {
@@ -877,7 +896,9 @@ impl Batch {
                 .decode(encoded.as_str().ok_or(Unavailable)?)
                 .map_err(|_| Unavailable)?;
             let block = CompactBlock::decode(data.as_slice()).map_err(|_| Unavailable)?;
-            crate::check_compact_block_fields(&block, true).map_err(|_| Unavailable)?;
+            if !compact_block_fields_are_well_formed(&block) {
+                return Err(Unavailable);
+            }
             expected = expected
                 .checked_add(1)
                 .filter(|n| *n < u32::MAX)

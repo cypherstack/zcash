@@ -6,7 +6,6 @@ use zcash_address::{
     unified::{self, Container},
     ConversionError, ToAddress, TryFromAddress, ZcashAddress,
 };
-use zcash_client_backend::proto::compact_formats::CompactBlock;
 use zcash_keys::keys::transparent::{AccountPrivKey, IncomingViewingKey, NonHardenedChildIndex};
 use zcash_keys::{
     address::{Address, UnifiedAddress},
@@ -58,9 +57,7 @@ pub extern "C" fn zcash_ffi_capabilities() -> *mut c_char {
                 "transparent_address_derivation": "supported",
                 "equihash_solver": "supported",
                 "orchard_receiver_exposure": "exposed",
-                "transparent_transaction_build": TRANSPARENT_TX_BUILD_STATUS,
                 "transparent_input_derivation": TRANSPARENT_INPUT_DERIVATION_STATUS,
-                "sapling_transaction_build": SAPLING_TX_BUILD_STATUS,
                 "orchard_transaction_build": ORCHARD_TX_BUILD_STATUS,
                 "ironwood_transaction_build": IRONWOOD_TX_BUILD_STATUS,
                 "zip318_scheduling": IRONWOOD_TX_BUILD_STATUS,
@@ -78,26 +75,14 @@ const IRONWOOD_TX_BUILD_STATUS: &str = "unsupported";
 #[cfg(feature = "ironwood-tx-build")]
 const IRONWOOD_TX_BUILD_STATUS: &str = "supported";
 
-#[cfg(not(feature = "sapling-spend-build"))]
-const SAPLING_TX_BUILD_STATUS: &str = "unsupported";
-#[cfg(feature = "sapling-spend-build")]
-const SAPLING_TX_BUILD_STATUS: &str = "experimental";
-
 const TRANSPARENT_INPUT_DERIVATION_STATUS: &str = if cfg!(any(
-    feature = "transparent-tx-build",
     feature = "orchard-tx-build",
     feature = "ironwood-tx-build",
-    feature = "sapling-spend-build"
 )) {
     "supported"
 } else {
     "unsupported"
 };
-
-#[cfg(not(feature = "transparent-tx-build"))]
-const TRANSPARENT_TX_BUILD_STATUS: &str = "unsupported";
-#[cfg(feature = "transparent-tx-build")]
-const TRANSPARENT_TX_BUILD_STATUS: &str = "experimental";
 
 #[cfg(not(feature = "orchard-tx-build"))]
 const ORCHARD_TX_BUILD_STATUS: &str = "unsupported";
@@ -247,47 +232,6 @@ fn read_frontier<H: zcash_primitives::merkle_tree::HashSer, const DEPTH: u8>(
         ));
     }
     Ok(tree)
-}
-
-/// Refuses the fields of a compact block that the scanner reads without
-/// checking them, and panics on when they are malformed. The parent hash is
-/// read only to chain a block to the one before it in the same scan, but
-/// every block has one, the genesis block too, and the wallet refuses a
-/// block without one before it scans.
-fn check_compact_block_fields(
-    block: &CompactBlock,
-    include_orchard_witnesses: bool,
-) -> Result<(), &'static str> {
-    if block.height > u64::from(u32::MAX) {
-        return Err("compact block height is above the largest block height");
-    }
-    if block.hash.len() != 32 {
-        return Err("compact block has a malformed block hash");
-    }
-    if block.prev_hash.len() != 32 {
-        return Err("compact block has a malformed parent block hash");
-    }
-    for tx in &block.vtx {
-        if tx.txid.len() != 32 {
-            return Err("compact block has a malformed transaction id");
-        }
-        if tx.index > u64::from(u16::MAX) {
-            return Err("compact block has a transaction index above 65535");
-        }
-        if tx.outputs.iter().any(|out| out.cmu.len() != 32) {
-            return Err("compact block has a malformed Sapling output commitment");
-        }
-        if include_orchard_witnesses
-            && tx
-                .actions
-                .iter()
-                .chain(&tx.ironwood_actions)
-                .any(|a| a.cmx.len() != 32)
-        {
-            return Err("compact block has a malformed action commitment");
-        }
-    }
-    Ok(())
 }
 
 /// # Safety
@@ -2338,79 +2282,6 @@ pub extern "C" fn zcash_ffi_transaction_txid(tx_hex_ptr: *const c_char) -> *mut 
     })
 }
 
-/// Deterministic: the transparent bundle has no randomness and signing uses RFC 6979 nonces.
-#[no_mangle]
-pub extern "C" fn zcash_ffi_build_transparent_transaction(
-    request_ptr: *const c_char,
-) -> *mut c_char {
-    ffi_guard(panic_json, || {
-        let request = match c_str_to_str(request_ptr) {
-            Ok(s) => s,
-            Err(FfiStringError::Null) => return json_err("null_pointer", "null request pointer"),
-            Err(FfiStringError::MalformedUtf8) => {
-                return json_err("malformed_utf8", "request is not valid UTF-8")
-            }
-        };
-
-        #[cfg(not(feature = "transparent-tx-build"))]
-        {
-            let _ = request;
-            json_err(
-                "experimental_feature_disabled",
-                "transparent transaction building requires the experimental \
-             'transparent-tx-build' native feature, which is disabled in this build",
-            )
-        }
-
-        #[cfg(feature = "transparent-tx-build")]
-        {
-            let value: Value = match serde_json::from_str(request) {
-                Ok(v) => v,
-                Err(_) => return json_err("invalid_json", "request is not valid JSON"),
-            };
-            match transparent_build::build_transparent_transaction_json(&value) {
-                Ok(v) => json_success(v),
-                Err((category, message)) => json_err(&category, &message),
-            }
-        }
-    })
-}
-
-#[no_mangle]
-pub extern "C" fn zcash_ffi_build_sapling_transaction(request_ptr: *const c_char) -> *mut c_char {
-    ffi_guard(panic_json, || {
-        let request = match c_str_to_str(request_ptr) {
-            Ok(s) => s,
-            Err(FfiStringError::Null) => return json_err("null_pointer", "null request pointer"),
-            Err(FfiStringError::MalformedUtf8) => {
-                return json_err("malformed_utf8", "request is not valid UTF-8")
-            }
-        };
-
-        #[cfg(not(feature = "sapling-spend-build"))]
-        {
-            let _ = request;
-            json_err(
-                "experimental_feature_disabled",
-                "Sapling spend transaction building requires the experimental \
-             'sapling-spend-build' native feature, which is disabled in this build",
-            )
-        }
-
-        #[cfg(feature = "sapling-spend-build")]
-        {
-            let value: Value = match serde_json::from_str(request) {
-                Ok(v) => v,
-                Err(_) => return json_err("invalid_json", "request is not valid JSON"),
-            };
-            match sapling_build::build_sapling_transaction_json(&value) {
-                Ok(v) => json_success(v),
-                Err((category, message)) => json_err(&category, &message),
-            }
-        }
-    })
-}
-
 /// `mined_height` selects ZIP 212 enforcement and should be given for a mined transaction.
 #[no_mangle]
 pub extern "C" fn zcash_ffi_read_note_memo(request_ptr: *const c_char) -> *mut c_char {
@@ -2562,24 +2433,11 @@ pub extern "C" fn zcash_ffi_build_ironwood_transaction(request_ptr: *const c_cha
     })
 }
 
-#[cfg(any(
-    feature = "transparent-tx-build",
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build",
-    feature = "sapling-spend-build"
-))]
+#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
 mod transparent_inputs;
 
-#[cfg(any(
-    feature = "transparent-tx-build",
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build",
-    feature = "sapling-spend-build"
-))]
+#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
 mod prover_shims;
-
-#[cfg(feature = "transparent-tx-build")]
-mod transparent_build;
 
 /// Regtest with a movable NU6.3 height, so pre-activation Orchard notes can exist (ZIP 258).
 mod staged_regtest;
@@ -2597,9 +2455,6 @@ mod ironwood_build;
 
 #[cfg(feature = "ironwood-tx-build")]
 mod zip318;
-
-#[cfg(feature = "sapling-spend-build")]
-mod sapling_build;
 
 fn read_full_transaction(bytes: &[u8]) -> Result<Transaction, ()> {
     let mut cursor = std::io::Cursor::new(bytes);

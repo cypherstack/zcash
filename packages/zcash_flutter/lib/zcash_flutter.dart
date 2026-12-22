@@ -9,7 +9,6 @@ export 'src/ffi/mnemonic.dart';
 export 'src/ffi/note_memo_read.dart';
 export 'src/ffi/orchard_build_request.dart';
 export 'src/ffi/mining_utils.dart';
-export 'src/ffi/sapling_build_request.dart';
 export 'src/ffi/transparent_build_request.dart';
 export 'src/ffi/wallet_db.dart';
 export 'src/ffi/zcash_ffi_bindings.dart';

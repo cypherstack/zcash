@@ -4,8 +4,6 @@ const EXPECTED_SYMBOLS: &[&str] = &[
     "zcash_ffi_address_type",
     "zcash_ffi_build_ironwood_transaction",
     "zcash_ffi_build_orchard_transaction",
-    "zcash_ffi_build_sapling_transaction",
-    "zcash_ffi_build_transparent_transaction",
     "zcash_ffi_capabilities",
     "zcash_ffi_classify_transparent_address",
     "zcash_ffi_classify_transparent_script",
@@ -116,8 +114,6 @@ fn every_export_runs_under_the_panic_guard() {
 fn experimental_exports_are_always_present() {
     let symbols = exported_symbols();
     for gated_behavior_export in [
-        "zcash_ffi_build_transparent_transaction",
-        "zcash_ffi_build_sapling_transaction",
         "zcash_ffi_build_orchard_transaction",
         "zcash_ffi_build_ironwood_transaction",
         "zcash_ffi_plan_zip318_migration",

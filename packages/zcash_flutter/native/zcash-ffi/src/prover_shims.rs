@@ -1,29 +1,17 @@
-#[cfg(any(
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build",
-    feature = "sapling-spend-build"
-))]
+#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
 pub enum BuildRng {
     Os(rand_core::UnwrapErr<rand::rngs::SysRng>),
     Deterministic(Box<rand_chacha::ChaCha20Rng>),
 }
 
-#[cfg(any(
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build",
-    feature = "sapling-spend-build"
-))]
+#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
 impl BuildRng {
     pub fn os() -> Self {
         Self::Os(rand_core::UnwrapErr(rand::rngs::SysRng))
     }
 }
 
-#[cfg(any(
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build",
-    feature = "sapling-spend-build"
-))]
+#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
 impl rand_core::TryRng for BuildRng {
     type Error = core::convert::Infallible;
 
@@ -47,50 +35,13 @@ impl rand_core::TryRng for BuildRng {
     }
 }
 
-#[cfg(any(
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build",
-    feature = "sapling-spend-build"
-))]
+#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build",))]
 impl rand_core::TryCryptoRng for BuildRng {}
 
-/// Only for transparent-only builds, which consume no randomness (RFC 6979 nonces).
-#[cfg(feature = "transparent-tx-build")]
-pub struct ZeroRng;
-
-#[cfg(feature = "transparent-tx-build")]
-impl rand_core::TryRng for ZeroRng {
-    type Error = core::convert::Infallible;
-
-    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-        Ok(0)
-    }
-    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-        Ok(0)
-    }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
-        for byte in dest.iter_mut() {
-            *byte = 0;
-        }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "transparent-tx-build")]
-impl rand_core::TryCryptoRng for ZeroRng {}
-
-#[cfg(any(
-    feature = "transparent-tx-build",
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build"
-))]
+#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build"))]
 pub struct NoProver;
 
-#[cfg(any(
-    feature = "transparent-tx-build",
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build"
-))]
+#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build"))]
 impl sapling::prover::SpendProver for NoProver {
     type Proof = sapling::bundle::GrothProofBytes;
 
@@ -120,11 +71,7 @@ impl sapling::prover::SpendProver for NoProver {
     }
 }
 
-#[cfg(any(
-    feature = "transparent-tx-build",
-    feature = "orchard-tx-build",
-    feature = "ironwood-tx-build"
-))]
+#[cfg(any(feature = "orchard-tx-build", feature = "ironwood-tx-build"))]
 impl sapling::prover::OutputProver for NoProver {
     type Proof = sapling::bundle::GrothProofBytes;
 
