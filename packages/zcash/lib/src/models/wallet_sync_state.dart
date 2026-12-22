@@ -1,6 +1,5 @@
 import 'account_balance.dart';
 import 'address.dart';
-import 'lightwalletd_scan_source.dart';
 import 'note_store.dart';
 import 'spend.dart';
 import 'transaction_history.dart';
@@ -9,7 +8,8 @@ import 'transparent_state.dart';
 
 class ZcashWalletSyncState {
   ZcashWalletSyncState({
-    required this.cursor,
+    required this.nextHeight,
+    this.priorBlockHash,
     required this.network,
     required this.accountFingerprint,
     required this.sapling,
@@ -27,12 +27,14 @@ class ZcashWalletSyncState {
   }
 
   factory ZcashWalletSyncState.atBirthday({
-    required ZcashLightwalletdSyncCursor cursor,
+    required int nextHeight,
+    String? priorBlockHash,
     required ZcashAddressNetwork network,
     required String accountFingerprint,
     ZcashTransparentState? transparent,
   }) => ZcashWalletSyncState(
-    cursor: cursor,
+    nextHeight: nextHeight,
+    priorBlockHash: priorBlockHash,
     network: network,
     accountFingerprint: accountFingerprint,
     sapling: SaplingNoteStore(),
@@ -40,8 +42,6 @@ class ZcashWalletSyncState {
     ironwood: IronwoodNoteStore(),
     transparent: transparent,
   );
-
-  static const int version = 3;
 
   final ZcashAddressNetwork network;
 
@@ -53,7 +53,12 @@ class ZcashWalletSyncState {
   final IronwoodNoteStore ironwood;
   final ZcashTransparentState transparent;
 
-  final ZcashLightwalletdSyncCursor cursor;
+  /// The block after the last one the wallet database has scanned.
+  final int nextHeight;
+
+  /// The hash of the block before [nextHeight], in the byte order of the
+  /// protocol. Null before the database knows the wallet's birthday.
+  final String? priorBlockHash;
 
   ZcashAccountBalance balance({TransparentCoinSet? transparent}) =>
       ZcashAccountBalance.fromStores(
@@ -72,81 +77,8 @@ class ZcashWalletSyncState {
         transparent: transparent,
       );
 
-  Map<String, Object?> toJson() {
-    _checkPositions();
-    return {
-      'wallet_sync_version': version,
-      'network': network.name,
-      'account_fingerprint': accountFingerprint,
-      'cursor': cursor.toJson(),
-      'sapling': sapling.toJson(),
-      'orchard': orchard.toJson(),
-      'ironwood': ironwood.toJson(),
-      'transparent': transparent.toJson(),
-    };
-  }
-
-  factory ZcashWalletSyncState.fromJson(Map<String, Object?> json) {
-    final documentVersion = json['wallet_sync_version'];
-    if (documentVersion != 2 && documentVersion != version) {
-      throw ZcashModelException(
-        'wallet_sync_version ${documentVersion ?? '(absent)'} is not 2 or '
-        '$version. '
-        'A wallet restored from a schema this build only half understands '
-        'answers a balance, and a balance is exactly the thing nobody '
-        're-checks.',
-      );
-    }
-    final fingerprint = json['account_fingerprint'];
-    if (fingerprint is! String) {
-      throw ZcashModelException(
-        'a wallet document names the account it belongs to: without it the '
-        'three stores have nothing to be checked against each other, and the '
-        'next scan would set it from whichever account happened to be scanned.',
-      );
-    }
-    // Earlier versions kept unmined sends here. An application that stored one
-    // must not have it dropped, and its notes freed, without a word.
-    if (json['pending_ironwood_sends'] != null) {
-      final sends = _object(json, 'pending_ironwood_sends')['records'];
-      if (sends is! List || sends.isNotEmpty) {
-        throw ZcashModelException(
-          'the wallet document holds pending sends, which this version no '
-          'longer reads',
-        );
-      }
-    }
-    final networkValue = json['network'];
-    if (networkValue is! String) {
-      throw ZcashModelException(
-        'a wallet document must name its Zcash network; inferring one would '
-        'allow the same account state to be opened against another chain',
-      );
-    }
-    final ZcashAddressNetwork network;
-    try {
-      network = ZcashAddressNetwork.fromJson(networkValue);
-    } on FormatException {
-      throw ZcashModelException('the wallet document names an unknown network');
-    }
-    return ZcashWalletSyncState(
-      cursor: ZcashLightwalletdSyncCursor.fromJson(_object(json, 'cursor')),
-      network: network,
-      accountFingerprint: fingerprint,
-      sapling: SaplingNoteStore.fromJson(_object(json, 'sapling')),
-      orchard: OrchardNoteStore.fromJson(_object(json, 'orchard')),
-      ironwood: IronwoodNoteStore.fromJson(_object(json, 'ironwood')),
-      transparent: documentVersion == 2
-          ? ZcashTransparentState.empty(
-              network: network,
-              accountFingerprint: fingerprint,
-            )
-          : ZcashTransparentState.fromJson(_object(json, 'transparent')),
-    );
-  }
-
   void _checkPositions() {
-    final frontierHeight = cursor.nextHeight - 1;
+    final frontierHeight = nextHeight - 1;
     final covered = <String, int?>{
       'Sapling': sapling.coveredThrough,
       'Orchard': orchard.coveredThrough,
@@ -189,8 +121,8 @@ class ZcashWalletSyncState {
       throw ZcashModelException(
         'these stores cover through height $through and this wallet\'s '
         'position was taken at height $frontierHeight. '
-        '${through < frontierHeight ? 'The stores are behind the cursor: the next scan begins at ${cursor.nextHeight}, so blocks ${through + 1}-$frontierHeight would sit inside their coverage having been read by nobody, and every step from here refuses with a gap the loop cannot fetch — a cursor does not go backwards.' : 'The stores are ahead of the cursor: they hold notes from blocks this position never accepted, and nothing in a later scan removes them.'} '
-        'The cursor and the stores were written down at different moments; '
+        '${through < frontierHeight ? 'The stores are behind the wallet: the next scan begins at $nextHeight, so blocks ${through + 1}-$frontierHeight would sit inside their coverage having been read by nobody, and every step from here refuses with a gap the loop cannot fetch.' : 'The stores are ahead of the wallet: they hold notes from blocks this position never accepted, and nothing in a later scan removes them.'} '
+        'The position and the stores were written down at different moments; '
         'restore the set that was written together, or rescan from the earlier '
         'position.',
       );
@@ -221,11 +153,4 @@ class ZcashWalletSyncState {
       );
     }
   }
-}
-
-Map<String, Object?> _object(Map<String, Object?> json, String field) {
-  final value = json[field];
-  if (value is Map<String, Object?>) return value;
-  if (value is Map) return value.cast<String, Object?>();
-  throw ZcashModelException('"$field" must be an object');
 }

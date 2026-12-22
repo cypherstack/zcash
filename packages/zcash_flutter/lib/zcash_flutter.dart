@@ -16,4 +16,3 @@ export 'src/ffi/zip318_preparation.dart';
 export 'src/ffi/zip318_engine.dart';
 export 'src/production_native_profile.dart';
 export 'src/sapling_proving_parameters.dart';
-export 'src/wallet_state_file.dart';

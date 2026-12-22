@@ -56,6 +56,8 @@
   birthday.
 - `write` and `scan` no longer read the `cursor` of a caller's document. The
   database of 0.0.5 opens as it is and goes on after its last scanned block.
+- **Breaking:** `ZcashWalletStateFile` is removed. It kept a wallet in a plain
+  file, which the wallet database replaced.
 - `fundRegtestWallet` sends mined regtest coins to a shielded address, so
   that a live test has notes to spend. It works on regtest only.
 - The patched `zcash_client_sqlite` 0.24.0 is no longer vendored in the

@@ -31,8 +31,14 @@
   wallet database records what was submitted, and `ZcashWalletSend` reads its
   `sends`. An application that stored `IronwoodPendingSendState` has to check
   those records against the database before it drops them.
-- **Breaking:** `ZcashWalletSyncState.pendingIronwoodSends` is removed. A
-  stored document whose `pending_ironwood_sends` is not empty is refused.
+- **Breaking:** `ZcashWalletSyncState.pendingIronwoodSends` is removed.
+- **Breaking:** the position of a sync and the search for a reorg are removed:
+  `ZcashLightwalletdSyncCursor`, `ZcashChainTrail`, `ZcashChainCheckpoint`,
+  `ZcashReorgRecovery` and the exceptions of a reorg. The wallet database of
+  `zcash_flutter` names the blocks to scan and reports a reorg.
+  `ZcashWalletSyncState` takes `nextHeight` and `priorBlockHash` in place of
+  `cursor`, and has no `toJson` and `fromJson`. `ZcashLightwalletdScanSource`
+  keeps `blocks` and `lastBlockHash`.
 
 ## 0.0.11
 

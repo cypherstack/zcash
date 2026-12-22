@@ -38,7 +38,7 @@ void main() {
     expect(main, isNot(contains('uview-fixture')));
   });
 
-  test('wallet document persists network and canonical history block hash', () {
+  test('a wallet keeps its network and the block hash of its history', () {
     const blockHash =
         'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     final fingerprint = zcashAccountFingerprint(
@@ -68,7 +68,7 @@ void main() {
       );
     final wallet = ZcashWalletSyncState(
       network: ZcashAddressNetwork.regtest,
-      cursor: const ZcashLightwalletdSyncCursor(nextHeight: 201),
+      nextHeight: 201,
       accountFingerprint: fingerprint,
       sapling: SaplingNoteStore()
         ..apply(
@@ -95,13 +95,9 @@ void main() {
       ironwood: ironwood,
     );
 
-    final document = wallet.toJson();
-    final restored = ZcashWalletSyncState.fromJson(document);
-
-    expect(document['network'], 'regtest');
-    expect(restored.network, ZcashAddressNetwork.regtest);
-    expect(restored.accountFingerprint, fingerprint);
-    expect(restored.history().entries.single.blockHash, blockHash);
+    expect(wallet.network, ZcashAddressNetwork.regtest);
+    expect(wallet.accountFingerprint, fingerprint);
+    expect(wallet.history().entries.single.blockHash, blockHash);
   });
 
   test(
