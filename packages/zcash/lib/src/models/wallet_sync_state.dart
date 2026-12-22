@@ -1,6 +1,5 @@
 import 'account_balance.dart';
 import 'address.dart';
-import 'ironwood_pending_send.dart';
 import 'lightwalletd_scan_source.dart';
 import 'note_store.dart';
 import 'spend.dart';
@@ -18,15 +17,12 @@ class ZcashWalletSyncState {
     required this.ironwood,
     this.minedHistory,
     ZcashTransparentState? transparent,
-    IronwoodPendingSendState? pendingIronwoodSends,
   }) : transparent =
            transparent ??
            ZcashTransparentState.empty(
              network: network,
              accountFingerprint: accountFingerprint,
-           ),
-       pendingIronwoodSends =
-           pendingIronwoodSends ?? IronwoodPendingSendState() {
+           ) {
     _checkPositions();
   }
 
@@ -56,7 +52,6 @@ class ZcashWalletSyncState {
   final OrchardNoteStore orchard;
   final IronwoodNoteStore ironwood;
   final ZcashTransparentState transparent;
-  final IronwoodPendingSendState pendingIronwoodSends;
 
   final ZcashLightwalletdSyncCursor cursor;
 
@@ -88,7 +83,6 @@ class ZcashWalletSyncState {
       'orchard': orchard.toJson(),
       'ironwood': ironwood.toJson(),
       'transparent': transparent.toJson(),
-      'pending_ironwood_sends': pendingIronwoodSends.toJson(),
     };
   }
 
@@ -110,6 +104,17 @@ class ZcashWalletSyncState {
         'three stores have nothing to be checked against each other, and the '
         'next scan would set it from whichever account happened to be scanned.',
       );
+    }
+    // Earlier versions kept unmined sends here. An application that stored one
+    // must not have it dropped, and its notes freed, without a word.
+    if (json['pending_ironwood_sends'] != null) {
+      final sends = _object(json, 'pending_ironwood_sends')['records'];
+      if (sends is! List || sends.isNotEmpty) {
+        throw ZcashModelException(
+          'the wallet document holds pending sends, which this version no '
+          'longer reads',
+        );
+      }
     }
     final networkValue = json['network'];
     if (networkValue is! String) {
@@ -137,11 +142,6 @@ class ZcashWalletSyncState {
               accountFingerprint: fingerprint,
             )
           : ZcashTransparentState.fromJson(_object(json, 'transparent')),
-      pendingIronwoodSends: json['pending_ironwood_sends'] == null
-          ? IronwoodPendingSendState()
-          : IronwoodPendingSendState.fromJson(
-              _object(json, 'pending_ironwood_sends'),
-            ),
     );
   }
 

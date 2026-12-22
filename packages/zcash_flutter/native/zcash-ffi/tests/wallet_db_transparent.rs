@@ -251,6 +251,9 @@ fn local_refusal_survives_concurrent_refresh() {
     let txid = request["txid"].clone();
     let reply = delivery(&request);
     assert_eq!(reply["status"], "ok");
+    // The application keeps its own record of a move of transparent coins.
+    let sends = access(&json!({"op":"sends","handle":handle}), &KEY).unwrap();
+    assert_eq!(sends, json!({"sends":[]}));
     refresh["revision"] = json!(1);
     refresh["transparent_transactions"] = json!([]);
     let raced = access(&refresh, &KEY);

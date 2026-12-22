@@ -509,3 +509,148 @@ fn failed_handoff(fault: &str) {
     assert_eq!(call(&req)["input"], 500_000);
     access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
 }
+
+fn sends(handle: &Value) -> Vec<Value> {
+    let reply = access(&json!({"op":"sends","handle":handle}), &KEY).unwrap();
+    reply["sends"].as_array().unwrap().clone()
+}
+
+fn begin(handle: &Value, signed: &Value) -> Value {
+    assert_eq!(signed["status"], "ok");
+    let first = call(
+        &json!({"op":"delivery","action":"begin","handle":handle,"migration":false,"retry":false,"txid":signed["txid"],"token":signed["token"]}),
+    );
+    assert_eq!(first["initial"], true);
+    first
+}
+
+fn answer(handle: &Value, signed: &Value, attempt: &Value, action: &str) {
+    let reply = call(
+        &json!({"op":"delivery","action":action,"handle":handle,"txid":signed["txid"],"attempt":attempt}),
+    );
+    assert_eq!(reply["status"], "ok");
+}
+
+// What a payment is and pays, from the moment it may have left the wallet and
+// after a restart, a rewind and the block that holds it.
+#[test]
+fn sends_tell_a_payment_from_its_handoff_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut open, handle, mut req, advance) = fixture(&dir, false, 1, false);
+    assert!(sends(&handle).is_empty());
+    let own = {
+        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+            .activating_through(NetworkUpgrade::Nu6_3, 100_000u32.into())
+            .unwrap();
+        UnifiedSpendingKey::from_seed(&network, &SEED, zip32::AccountId::ZERO)
+            .unwrap()
+            .default_address(UnifiedAddressRequest::ORCHARD)
+            .0
+            .encode(&network)
+    };
+    let to = req["payments"][0]["address"].clone();
+    let payments = req["payments"].as_array_mut().unwrap();
+    payments.push(json!({"address":own,"pool":"ironwood","amount":30_000}));
+    req["action"] = json!("prepare");
+    req["seed"] = json!(hex::encode(SEED));
+    let signed = call(&req);
+    // Under review nothing is recorded, so nothing is left if the app dies.
+    assert!(sends(&handle).is_empty());
+
+    let first = begin(&handle, &signed);
+    // Read while the submission is under way.
+    let sent = sends(&handle);
+    assert_eq!(sent.len(), 1);
+    let sent = &sent[0];
+    assert_eq!(sent["txid"], signed["txid"]);
+    assert_eq!(sent["accepted"], false);
+    assert_eq!(sent["source"], "ironwood");
+    assert_eq!(sent["fee"], signed["fee"]);
+    assert_eq!(sent["expiry"], req["expiry"]);
+    assert_eq!(sent["created"], req["tip"]);
+    assert_eq!(sent["nullifiers"], req["nullifiers"]);
+    let mut paid = sent["payments"].as_array().unwrap().clone();
+    // The order of the outputs is random. The change is not among them.
+    paid.sort_by_key(|p| p["amount"].as_u64());
+    assert_eq!(
+        json!(paid),
+        json!([
+            {"address":own,"pool":"ironwood","amount":30_000,"memo":null},
+            {"address":to,"pool":"ironwood","amount":100_000,"memo":"616263"},
+        ])
+    );
+    assert!(sent.get("hex").is_none() && sent.get("raw").is_none());
+
+    // The app dies before the node answers.
+    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+    open["op"] = json!("open");
+    let handle = access(&open, &KEY).unwrap()["handle"].clone();
+    assert_eq!(sends(&handle), [sent.clone()]);
+    let retry = call(
+        &json!({"op":"delivery","action":"begin","handle":handle,"migration":false,"retry":true,"txid":signed["txid"]}),
+    );
+    assert!(retry["hex"] == first["hex"]);
+    answer(&handle, &signed, &retry["attempt"], "accepted");
+    let mut taken = sent.clone();
+    taken["accepted"] = json!(true);
+    assert_eq!(sends(&handle), [taken.clone()]);
+
+    // Neither a block nor a rescan from the birthday forgets it.
+    let mut advance = advance;
+    advance["handle"] = handle.clone();
+    access(&advance, &KEY).unwrap();
+    assert_eq!(sends(&handle), [taken.clone()]);
+    access(&json!({"op":"rewind","handle":handle,"height":null}), &KEY).unwrap();
+    assert_eq!(sends(&handle), [taken]);
+    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+}
+
+#[test]
+fn a_refused_send_is_not_listed_and_a_sapling_move_pays_the_wallet() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, handle, mut req) = funded(&dir, true);
+    provide_parameters(&dir, &mut req);
+    req["action"] = json!("prepare");
+    req["seed"] = json!(hex::encode(SEED));
+    let signed = call(&req);
+    let first = begin(&handle, &signed);
+    let sent = sends(&handle);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["source"], "sapling");
+    assert_eq!(sent[0]["nullifiers"], req["nullifiers"]);
+    assert_eq!(sent[0]["fee"], signed["fee"]);
+    assert_eq!(
+        sent[0]["payments"],
+        json!([{"address":null,"pool":"ironwood","amount":signed["amount"],"memo":null}])
+    );
+    answer(&handle, &signed, &first["attempt"], "refused");
+    assert!(sends(&handle).is_empty());
+    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+}
+
+// The steps have a record of their own in the application.
+#[test]
+fn sends_leave_out_migration_steps_and_other_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut open, handle, mut req) = funded(&dir, false);
+    req["action"] = json!("prepare");
+    req["seed"] = json!(hex::encode(SEED));
+    let signed = call(&req);
+    begin(&handle, &signed);
+    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+    open["op"] = json!("open");
+    let listed = |sql: &str| {
+        inject(&dir, sql);
+        let handle = access(&open, &KEY).unwrap()["handle"].clone();
+        let count = sends(&handle).len();
+        access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+        count
+    };
+    assert_eq!(listed(""), 1);
+    let step = "UPDATE ext_wallet_delivery SET migration=X'01', step=0";
+    assert_eq!(listed(step), 0);
+    let payment = "UPDATE ext_wallet_delivery SET migration=NULL, step=NULL";
+    assert_eq!(listed(payment), 1);
+    let other = "UPDATE ext_wallet_delivery SET account=X'00'";
+    assert_eq!(listed(other), 0);
+}

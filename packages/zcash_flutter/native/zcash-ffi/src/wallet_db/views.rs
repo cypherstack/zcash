@@ -166,7 +166,88 @@ fn transparent(
     Ok(outputs)
 }
 
+/// The payments and Sapling moves of the account that were handed over for
+/// broadcast, mined ones included, oldest first. The transaction, its notes
+/// and its recipients are librustzcash's; the delivery table adds that the
+/// wallet submitted it and whether a node took it. A refused first send has no
+/// transaction left. Steps of a migration and moves of transparent coins are
+/// not payments and are left out.
+fn sends(conn: &Connection, account: AccountUuid) -> ResultOf<Vec<Value>> {
+    let mut query = conn.prepare(
+        "SELECT t.id_tx, t.txid, d.status='accepted', t.fee, t.expiry_height,
+                COALESCE(t.target_height, 1)-1
+         FROM ext_wallet_delivery d JOIN transactions t ON t.txid=d.txid
+         WHERE d.account=? AND d.migration IS NULL AND d.status<>'refused'
+         ORDER BY t.id_tx",
+    )?;
+    let spent = |pool: &str, id: i64| -> ResultOf<Vec<String>> {
+        let mut query = conn.prepare_cached(&format!(
+            "SELECT n.nf FROM {pool}_received_note_spends s
+             JOIN {pool}_received_notes n ON n.id=s.{pool}_received_note_id
+             WHERE s.transaction_id=? ORDER BY n.id"
+        ))?;
+        let rows = query.query_map([id], |r| Ok(hex::encode(r.get::<_, [u8; 32]>(0)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    };
+    // Outputs without a recipient address are the wallet's own: the change of
+    // a payment, and all there is of a move.
+    let mut paid = conn.prepare(
+        "SELECT to_address, output_pool, value, memo FROM sent_notes
+         WHERE transaction_id=?1 AND (?2 OR to_address IS NOT NULL)
+         ORDER BY output_pool, output_index",
+    )?;
+    let mut rows = query.query([account.expose_uuid()])?;
+    let mut sends = vec![];
+    while let Some(r) = rows.next()? {
+        let id = r.get(0)?;
+        let mut source = "ironwood";
+        let mut nullifiers = spent(source, id)?;
+        if nullifiers.is_empty() {
+            source = "sapling";
+            nullifiers = spent(source, id)?;
+        }
+        if nullifiers.is_empty() {
+            continue;
+        }
+        let mut outputs = paid.query((id, source == "sapling"))?;
+        let mut payments = vec![];
+        while let Some(o) = outputs.next()? {
+            let pool = match o.get(1)? {
+                0 => "transparent",
+                2 => "sapling",
+                3 => "orchard",
+                4 => "ironwood",
+                _ => return Err(Unavailable),
+            };
+            // F6 alone is the absence of a memo (ZIP 302).
+            let memo = o.get::<_, Option<Vec<u8>>>(3)?.filter(|m| m != &[0xf6]);
+            payments.push(json!({
+                "address":o.get::<_,Option<String>>(0)?,
+                "pool":pool,
+                "amount":o.get::<_,u64>(2)?,
+                "memo":memo.map(hex::encode),
+            }));
+        }
+        sends.push(json!({
+            "txid":zcash_protocol::TxId::from_bytes(r.get(1)?).to_string(),
+            "accepted":r.get::<_,bool>(2)?,
+            "fee":r.get::<_,u64>(3)?,
+            "expiry":r.get::<_,u32>(4)?,
+            "created":r.get::<_,u32>(5)?,
+            "source":source,
+            "nullifiers":nullifiers,
+            "payments":payments,
+        }));
+    }
+    Ok(sends)
+}
+
 impl Wallet {
+    pub(super) fn sends(&self) -> ResultOf<Value> {
+        let sends = self.account.map(|id| sends(&self.conn, id)).transpose()?;
+        Ok(json!({"sends":sends.unwrap_or_default()}))
+    }
+
     /// The memos of one mined transaction of the wallet, read with the
     /// account's viewing key. Scanning compact blocks leaves the bytes of a
     /// received transaction unknown; a caller that fetched them passes them in

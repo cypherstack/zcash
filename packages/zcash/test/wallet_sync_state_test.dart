@@ -322,6 +322,27 @@ void main() {
       );
     });
 
+    test('a document of an earlier version may name no pending send only', () {
+      final document = _walletCovering(11, 200).toJson();
+      expect(document, isNot(contains('pending_ironwood_sends')));
+      ZcashWalletSyncState read(List<Object?> records) =>
+          ZcashWalletSyncState.fromJson({
+            ...document,
+            'pending_ironwood_sends': {
+              'pending_send_state_version': 2,
+              'records': records,
+            },
+          });
+
+      expect(read(const []).toJson(), document);
+      expect(
+        () => read([
+          {'txid': '11' * 32},
+        ]),
+        throwsA(isA<ZcashModelException>()),
+      );
+    });
+
     test('the cursor refusals still run on the way in', () {
       final document = _walletCovering(11, 200).toJson();
       final cursor = (document['cursor']! as Map<String, Object?>);

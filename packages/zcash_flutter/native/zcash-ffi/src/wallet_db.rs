@@ -787,7 +787,7 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
     if wallet.delivery.is_some()
         && !matches!(
             op,
-            "read" | "info" | "balances" | "view" | "history" | "memos"
+            "read" | "info" | "balances" | "view" | "history" | "memos" | "sends"
         )
     {
         return Err(Unavailable);
@@ -798,6 +798,7 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
         "view" => wallet.view(),
         "history" => wallet.history_page(req),
         "memos" => wallet.memos(req),
+        "sends" => wallet.sends(),
         "balances" => wallet.balances(),
         "scan" => wallet.scan(req),
         "rewind" => wallet.rewind(req),

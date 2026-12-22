@@ -21,6 +21,11 @@
   as `transaction` when the wallet does not have it yet, stores it through
   librustzcash and returns its memos. While a send is on its way the
   transaction is read and not stored.
+- `sends` of the wallet database lists the payments and the Sapling moves that
+  were submitted, from the moment they may have left the wallet: the txid, the
+  fee, the heights, the notes spent, the recipients with their memos, and
+  whether a node took it. `ZcashWalletSend` of `zcash` reads them. They are the
+  database's own transactions, so an application needs no second record.
 - `parseZcashUri` reads ZIP 321 payment requests with librustzcash's `zip321`
   crate, in place of the Dart parser of `zcash`. It checks each address, with
   its checksum, and refuses Sprout addresses, an amount of zero to a

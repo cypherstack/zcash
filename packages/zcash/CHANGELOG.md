@@ -24,6 +24,15 @@
   `ZcashAddressReceiverPresence`, `ZcashUnifiedAddressReceiver` and
   `ZcashUnifiedAddressReceiverInventory` keep the fields that are read.
   `ProposalRoutingRefusal` loses `missingReceiverAddress` and `orchardClosed`.
+- **Breaking:** `IronwoodPendingSendState`, `IronwoodPendingSendRecord`,
+  `IronwoodPendingPaymentOutput`, `IronwoodPendingSendException`,
+  `IronwoodPendingSendRefusal`, `IronwoodPendingBroadcastState`,
+  `IronwoodDestinationPool` and `ShieldedPendingSourcePool` are removed. The
+  wallet database records what was submitted, and `ZcashWalletSend` reads its
+  `sends`. An application that stored `IronwoodPendingSendState` has to check
+  those records against the database before it drops them.
+- **Breaking:** `ZcashWalletSyncState.pendingIronwoodSends` is removed. A
+  stored document whose `pending_ironwood_sends` is not empty is refused.
 
 ## 0.0.11
 
