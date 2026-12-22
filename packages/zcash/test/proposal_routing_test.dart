@@ -70,7 +70,6 @@ void main() {
         recipient: ProposalRecipient(
           address: ua,
           amountZatoshis: 123456,
-          pool: ProposalOutputPool.ironwood,
           memo: Uint8List.fromList([0xf6]),
         ),
         address: unifiedMetadata(),
@@ -86,33 +85,7 @@ void main() {
       expect(output.selectedReceiver, ZcashAddressReceiverType.orchard);
       expect(output.actualOutputPool, ProposalOutputPool.ironwood);
       expect(output.amountZatoshis, 123456);
-      expect(output.zip317OutputActions, 1);
       expect(output.memo, [0xf6]);
-    });
-
-    test('rejects the legacy Orchard pool for ordinary post-NU6.3 sends', () {
-      expect(
-        () => resolveProposalOutput(
-          recipient: ProposalRecipient(
-            address: ua,
-            amountZatoshis: 1,
-            pool: ProposalOutputPool.orchard,
-          ),
-          address: unifiedMetadata(),
-          unifiedReceivers: inventory(),
-          network: ZcashAddressNetwork.regtest,
-          targetHeight: 301,
-          transactionExpiryHeight: 340,
-          currentUnixTime: 1000,
-        ),
-        throwsA(
-          isA<ProposalRoutingException>().having(
-            (e) => e.refusal,
-            'refusal',
-            ProposalRoutingRefusal.orchardClosed,
-          ),
-        ),
-      );
     });
 
     test('treats unknown receiver items as absent and selects Orchard', () {
@@ -148,11 +121,7 @@ void main() {
     test('checks network and both address expiry forms', () {
       ProposalOutput invoke(ZcashAddressMetadata metadata) =>
           resolveProposalOutput(
-            recipient: ProposalRecipient(
-              address: ua,
-              amountZatoshis: 1,
-              pool: ProposalOutputPool.ironwood,
-            ),
+            recipient: ProposalRecipient(address: ua, amountZatoshis: 1),
             address: metadata,
             unifiedReceivers: inventory(),
             network: ZcashAddressNetwork.regtest,
@@ -216,7 +185,6 @@ void main() {
         recipient: ProposalRecipient(
           address: transparent,
           amountZatoshis: 50000,
-          pool: ProposalOutputPool.transparent,
         ),
         address: metadata,
         network: ZcashAddressNetwork.regtest,
@@ -229,7 +197,6 @@ void main() {
       expect(output.receiverAddress, transparent);
       expect(output.selectedReceiver, ZcashAddressReceiverType.p2pkh);
       expect(output.actualOutputPool, ProposalOutputPool.transparent);
-      expect(output.zip317OutputActions, 1);
     });
 
     test('prohibits memos instead of silently dropping them', () {

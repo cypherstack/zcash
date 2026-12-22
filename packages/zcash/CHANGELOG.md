@@ -11,6 +11,15 @@
 - **Breaking:** `parseZcashUri`, `ZcashPaymentRequest` and
   `ZcashPaymentTarget` moved to `zcash_flutter`, which reads payment requests
   with librustzcash. `formatZcashUri` is removed.
+- **Breaking:** `zcashAddressIsTransparent` and its Base58Check and Bech32m
+  decoding are removed. `decodeNativeAddress` of `zcash_flutter` reads
+  addresses with librustzcash.
+- **Breaking:** what had no user is removed: `ProposalRequest`,
+  `ProposalFeeRule`, `PrivacyPolicy`, `zcashMemoRefusalReason`,
+  `zatoshisToZecString`, `zatoshisToZecJsonValue` and
+  `zecJsonValueToZatoshis`.
+- **Breaking:** `ProposalRecipient` has no `pool`: `resolveProposalOutput`
+  finds it from the address. `ProposalOutput` keeps the fields that are read.
 
 ## 0.0.11
 
