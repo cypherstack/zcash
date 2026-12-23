@@ -143,9 +143,10 @@ void main(List<String> args) async {
     }
 
     final release = releaseProfile(input.userDefines[cargoProfileUserDefine]);
+    // A short name, see [windowsPathHint].
     final targetTempDir = path.join(
       input.outputDirectoryShared.toFilePath(),
-      'zcash_ffi_rust_build',
+      'rust',
     );
     Directory(targetTempDir).createSync(recursive: true);
 

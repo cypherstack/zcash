@@ -83,6 +83,19 @@ Map<String, String> hostCargoEnvironment(String triple) => {
     'CC_${triple.replaceAll('-', '_')}': '/usr/bin/clang',
 };
 
+/// The end of the error of a build that failed on Windows, when cargo's
+/// [profileDir] is too long for OpenSSL. Its longest object file is 150
+/// characters below that directory, and the compiler, which says nothing of
+/// it, writes no path of more than 259.
+String windowsPathHint(String profileDir) {
+  final excess = profileDir.length + 150 - 259;
+  return excess <= 0
+      ? ''
+      : '\nOn Windows OpenSSL cannot be built in $profileDir, which is too '
+            'long. Move the application to a folder whose path is shorter by '
+            '$excess or more characters.';
+}
+
 Future<String> buildHostLibrary({
   required String manifestDir,
   required String targetDir,
@@ -97,6 +110,13 @@ Future<String> buildHostLibrary({
   if (cross) {
     await ensureRustTarget(toolchain, rustTriple);
   }
+  final library = hostLibraryPath(
+    targetDir: targetDir,
+    rustTriple: rustTriple,
+    hostTriple: hostTriple,
+    libraryFileName: libraryFileName,
+    release: release,
+  );
 
   final result = await runRust(
     toolchain,
@@ -113,17 +133,11 @@ Future<String> buildHostLibrary({
   if (result.exitCode != 0) {
     throw StateError(
       'cargo build for $rustTriple failed (${result.exitCode}):\n'
-      '${result.stderr}',
+      '${result.stderr}'
+      '${Platform.isWindows ? windowsPathHint(path.dirname(library)) : ''}',
     );
   }
 
-  final library = hostLibraryPath(
-    targetDir: targetDir,
-    rustTriple: rustTriple,
-    hostTriple: hostTriple,
-    libraryFileName: libraryFileName,
-    release: release,
-  );
   if (!File(library).existsSync()) {
     throw StateError('cargo build succeeded but $library does not exist');
   }

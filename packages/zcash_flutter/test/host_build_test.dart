@@ -3,6 +3,7 @@ library;
 
 import 'dart:io';
 
+import 'package:path/path.dart' as path;
 import 'package:test/test.dart';
 
 import 'package:zcash_flutter/src/hook/host_build.dart';
@@ -55,7 +56,7 @@ void main() {
         libraryFileName: 'libzcash_ffi.so',
         release: true,
       ),
-      '/out/release/libzcash_ffi.so',
+      path.join('/out', 'release', 'libzcash_ffi.so'),
     );
     expect(
       hostLibraryPath(
@@ -65,7 +66,7 @@ void main() {
         libraryFileName: 'libzcash_ffi.so',
         release: false,
       ),
-      '/out/debug/libzcash_ffi.so',
+      path.join('/out', 'debug', 'libzcash_ffi.so'),
     );
   });
 
@@ -78,7 +79,21 @@ void main() {
         libraryFileName: 'libzcash_ffi.dylib',
         release: true,
       ),
-      '/out/x86_64-apple-darwin/release/libzcash_ffi.dylib',
+      path.join('/out', 'x86_64-apple-darwin', 'release', 'libzcash_ffi.dylib'),
+    );
+  });
+
+  test('names a path that is too long for OpenSSL on Windows', () {
+    const object =
+        r'\build\openssl-sys-0123456789abcdef\out\openssl-build\build\src'
+        r'\providers\implementations\ciphers'
+        r'\libdefault-lib-cipher_aes_cbc_hmac_sha512_etm_hw.obj';
+    final longest = r'C:\'.padRight(259 - object.length, 'a');
+
+    expect(windowsPathHint(longest), isEmpty);
+    expect(
+      windowsPathHint('${longest}aa'),
+      allOf(contains('${longest}aa'), contains('shorter by 2 or more')),
     );
   });
 
