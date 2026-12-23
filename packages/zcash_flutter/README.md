@@ -9,7 +9,9 @@ SQLCipher, which `accessWalletDatabase` creates, opens and drives. It keeps
 the notes, the witnesses and the transparent coins, chooses what a payment
 spends, and proves and signs it. The application reads the chain, with
 `LightwalletdClient` for instance, hands the database the compact blocks, and
-keeps the 32-byte key of the file in the platform's secure storage:
+keeps the 32-byte key of the file in the platform's secure storage. The blocks
+need their transparent data, which a server has from version 0.5.0 of the
+lightwallet protocol on: lightwalletd 0.5.4 or newer, or Zaino.
 
 ```dart
 import 'dart:typed_data';
@@ -53,6 +55,8 @@ of the build host depends on the target:
   in. On Windows it has to be a full Perl such as
   [Strawberry Perl](https://strawberryperl.com), ahead of the one Git for
   Windows ships on `PATH`: OpenSSL's configuration does not run on Git's.
+  And the path of the application's directory can have 45 characters at most:
+  OpenSSL does not build under a longer one.
 
 An application that depends on this package but has no Zcash wallets can skip
 the native build. Nothing is compiled or bundled, and any call into the native

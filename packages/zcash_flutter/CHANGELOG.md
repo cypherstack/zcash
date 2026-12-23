@@ -1,3 +1,55 @@
+## 0.0.7
+
+- Needs `zcash` 0.0.13 (`zcash: ^0.0.13`).
+- The wallet database finds the transparent coins, and what spends them, in
+  the compact blocks that it scans for notes. The server is not told which
+  addresses are the wallet's. `scan` needs blocks with their transparent data,
+  as `LightwalletdClient.getBlockRangeByHeight` of `zcash` asks for them, and
+  refuses a block without its coinbase transaction. The wallet watches the 200
+  addresses that follow the last used one, and the same for its internal
+  addresses, so it does not find a payment to an address further on. The
+  coins, their dates and what spent them are in `view` and `history`.
+- **Breaking:** the `outputs` of `view` are the unspent coins that a block
+  holds, each with a `status`. `spendable` ones can be moved. `immature` is a
+  mining reward with less than a hundred confirmations, `uneconomic` a coin
+  worth no more than the fee for spending it, and `held` a coin that a
+  transaction spends which is not mined and still can be. `scan` and `write`
+  no longer take `transparent_transactions`.
+- `sends` lists the moves of transparent coins too, with the `outpoints` they
+  spend, and says of each payment whether it stays in the wallet (`own`).
+- Coins on the wallet's ephemeral addresses, such as the refund of a payment
+  to a TEX address, can be moved. A coin that waits there for the second
+  transaction of such a payment is `held` until that has expired.
+- `memos` answers that there are none for a transaction that does no more than
+  pay transparent addresses of the wallet, so nobody has to ask a server for
+  it.
+- **Breaking:** the database keeps no document about the state of a sync.
+  `view` and `history` say what is on the chain, a page of `history` takes the
+  `hash` of the last scanned block, and `read` and `write` serve one document
+  of the application. `scan` answers with `scanned`, the block that the
+  wallet is scanned up to, or with `reorg`, the height from which the blocks
+  are of another chain than the wallet's. It has to go back below that with
+  `rewind`. `initialize` and `rewind` answer as `info` does.
+- A scan can end before the first block of the wallet, and `next` then starts
+  there again. That is so when new blocks bring an address into view that an
+  older transaction of the wallet pays too: only a new scan tells whether that
+  coin was spent.
+- **Breaking:** the wallet file of an earlier version is refused, because it
+  was scanned without transparent data. Make a new one and scan again.
+- A coin that is received and spent in the same block is no longer listed as
+  unspent.
+- A wallet with two finished migrations to Ironwood can go back to a block
+  before the end of the first one, for a new scan or because the chain has
+  changed. `rewind` failed there.
+- The library is built with fixes for `zcash_client_backend` and
+  `zcash_client_sqlite` that upstream does not have yet.
+- **Breaking:** `decodeNativeTransaction` and `zcashNativeDecodeTransaction`
+  are removed, and the native library no longer exports
+  `zcash_ffi_decode_transaction`.
+- On Windows the library builds in an application whose path has up to 45
+  characters. It was 29, which `C:\Users\name\dev\stack_wallet` is longer than.
+  The error for a longer path names the cause.
+
 ## 0.0.6
 
 - Needs `zcash` 0.0.12 (`zcash: ^0.0.12`).

@@ -1,3 +1,44 @@
+## 0.0.13
+
+- **Breaking:** the transparent tracker is removed. The wallet database of
+  `zcash_flutter` 0.0.7 finds a wallet's transparent coins in the compact
+  blocks that it scans, so nobody has to ask a server about the wallet's
+  addresses. Removed: `ZcashTransparentState`, `ZcashTransparentReceiver`,
+  `ZcashTransparentReceiverScope`, `ZcashTransparentSpendState`,
+  `ZcashTransparentOutput`, `ZcashTransparentOutputObservation`,
+  `ZcashTransparentSpendObservation`, `ZcashTransparentRefresh`,
+  `fetchTransparentRefresh`, `fetchTransparentRefreshFromLightwalletd`,
+  `refreshTransparentStateFromLightwalletd`,
+  `buildTransparentRefreshFromLightwalletd`, `fetchAddressUtxosInPages`,
+  `TransparentCoinSet`, `TrackedTransparentCoin`, `TransparentCoinStatus` and
+  `kCoinbaseMaturity`.
+- `ZcashTransparentCoin` is one of the `outputs` of the database's `view`: an
+  unspent coin with its value, its block and a `ZcashTransparentCoinStatus`,
+  which says whether it can be moved and why not. **Breaking:**
+  `ZcashWalletSyncState.transparent` and `ZcashAccountBalance.transparent` are
+  lists of them. The balance counts every one of them.
+- **Breaking:** `LightwalletdClient.getBlockRangeByHeight` has no `poolTypes`.
+  It asks for the transparent data of the blocks too, which the database
+  needs. It refuses a block without its coinbase transaction, and one that is
+  not the next of the range.
+- **Breaking:** a block range with `poolTypes` takes a server that supports
+  version 0.5.0 of the lightwallet protocol. It was 0.4.0.
+  `servesWalletBlocks` tells that from the server's `LightdInfo`, and the
+  client asks for it once.
+- `ZcashWalletSend` also reads a move of transparent coins, with the
+  `outpoints` it spends, and `ZcashWalletPayment.own` says whether a payment
+  stays in the wallet. **Breaking:** both are needed in the JSON of a send,
+  and `ZcashSendSource` has a `transparent`.
+- **Breaking:** what has no user is removed: `ZcashTransactionSummary` with its
+  bundle summaries and `ZcashTransactionVersion`, the address queries of
+  `LightwalletdClient` (`getTaddressTxids`, `getTaddressBalance`,
+  `getTaddressUtxos` and `getAddressUtxos`), its `getBlock`, `getMempoolTx`,
+  `getLatestTreeState`, `getSubtreeRoots` and `getCompleteSubtreeRoots`,
+  `ZcashSubtreeRoot`, `unusableZatoshis` and `isFullyUsable` of
+  `ZcashAccountBalance`, `hasCompleteSpendComponents` of the note sets, and
+  `hasOrchard`, `hasSapling` and `hasTransparent` of `ZcashAccountMetadata`,
+  whose `receivers` say the same.
+
 ## 0.0.12
 
 - **Breaking:** the results of the standalone transaction builders are
