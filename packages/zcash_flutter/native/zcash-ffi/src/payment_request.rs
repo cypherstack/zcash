@@ -15,7 +15,7 @@ pub(crate) fn read(uri: &str) -> Option<Value> {
         json!({
             "address": payment.recipient_address().encode(),
             "amount": payment.amount().map(u64::from),
-            "memo": payment.memo().map(|memo| zip321::memo_to_base64(memo)),
+            "memo": payment.memo().map(zip321::memo_to_base64),
             "label": payment.label(),
             "message": payment.message(),
         })

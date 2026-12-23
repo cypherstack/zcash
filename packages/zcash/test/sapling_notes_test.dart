@@ -43,7 +43,6 @@ void main() {
       expect(set.spendableZatoshis, 500000);
       expect(set.unspentZatoshis, 500000);
       expect(set.spent, isEmpty);
-      expect(set.hasCompleteSpendComponents, isTrue);
     });
 
     test('a Sapling note needs no rho and no note version', () {
@@ -97,7 +96,6 @@ void main() {
         500000,
         reason: 'nothing observed it spent; the value is still the wallet\'s',
       );
-      expect(set.hasCompleteSpendComponents, isFalse);
     });
 
     test('a note with no witness is incomplete, and still money', () {
@@ -116,7 +114,6 @@ void main() {
             'a balance of zero here would tell the user their money is gone; '
             'the remedy is a rescan with witness export',
       );
-      expect(set.hasCompleteSpendComponents, isFalse);
     });
 
     test('notes from other pools are not in this set at all', () {

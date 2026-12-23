@@ -169,12 +169,6 @@ class ZcashFfiBindings {
           >('zcash_ffi_decode_address')
           .asFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>();
 
-  late final _decodeTransaction =
-      _symbol<
-            NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>
-          >('zcash_ffi_decode_transaction')
-          .asFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>();
-
   late final _readPaymentRequest =
       _symbol<NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>)>>(
         'zcash_ffi_read_payment_request',
@@ -356,17 +350,6 @@ class ZcashFfiBindings {
       return _takeString(_decodeAddress(addrPtr, netPtr));
     } finally {
       calloc.free(addrPtr);
-      calloc.free(netPtr);
-    }
-  }
-
-  String decodeTransaction(String txHex, String network) {
-    final txPtr = txHex.toNativeUtf8();
-    final netPtr = network.toNativeUtf8();
-    try {
-      return _takeString(_decodeTransaction(txPtr, netPtr));
-    } finally {
-      calloc.free(txPtr);
       calloc.free(netPtr);
     }
   }

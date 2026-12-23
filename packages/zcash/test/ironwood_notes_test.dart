@@ -45,7 +45,6 @@ void main() {
       expect(set.spendableZatoshis, 500000);
       expect(set.unspentZatoshis, 500000);
       expect(set.spent, isEmpty);
-      expect(set.hasCompleteSpendComponents, isTrue);
     });
 
     test('an observed spend removes the note from the spendable set', () {
@@ -132,7 +131,6 @@ void main() {
       expect(set.spendable, isEmpty);
       expect(set.spendableZatoshis, 0);
       expect(set.unspentZatoshis, 900000);
-      expect(set.hasCompleteSpendComponents, isFalse);
     });
 
     test('a v2 note in the Ironwood pool is not spendable', () {

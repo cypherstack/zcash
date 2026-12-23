@@ -3,7 +3,6 @@ const LIB_RS: &str = include_str!("../src/lib.rs");
 const EXPECTED_SYMBOLS: &[&str] = &[
     "zcash_ffi_capabilities",
     "zcash_ffi_decode_address",
-    "zcash_ffi_decode_transaction",
     "zcash_ffi_free_string",
     "zcash_ffi_fund_regtest_wallet",
     "zcash_ffi_mnemonic_from_entropy",

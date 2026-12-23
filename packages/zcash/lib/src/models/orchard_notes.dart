@@ -98,9 +98,6 @@ class OrchardNoteSet {
       if (entry.status == OrchardNoteStatus.spent) entry,
   ];
 
-  bool get hasCompleteSpendComponents =>
-      unspent.every((entry) => entry.status == OrchardNoteStatus.migratable);
-
   static bool _isRebuildable(ZcashScannedNote note) =>
       note.recipient != null &&
       note.rseed != null &&

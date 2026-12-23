@@ -95,14 +95,6 @@ external Pointer<Utf8> _zcashFfiDecodeAddress(
   Pointer<Utf8> network,
 );
 
-@Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_decode_transaction',
-)
-external Pointer<Utf8> _zcashFfiDecodeTransaction(
-  Pointer<Utf8> txHex,
-  Pointer<Utf8> network,
-);
-
 @Native<Pointer<Utf8> Function(Pointer<Utf8>)>(
   symbol: 'zcash_ffi_transaction_txid',
 )
@@ -339,23 +331,6 @@ ZcashAddressMetadata zcashNativeDecodeAddress({
     redactSensitive: [address],
   );
   return ZcashAddressMetadata.fromJson(json);
-}
-
-ZcashTransactionSummary zcashNativeDecodeTransaction({
-  required String txHex,
-  required String network,
-}) {
-  final raw = _callStringNetwork(
-    value: txHex,
-    network: network,
-    call: _zcashFfiDecodeTransaction,
-  );
-  final json = parseNativeJsonObject(
-    raw,
-    context: 'decode_transaction/native-assets',
-    redactSensitive: [txHex],
-  );
-  return ZcashTransactionSummary.fromJson(json);
 }
 
 /// The txid in display order and, from v5, the ZIP 244 auth digest.

@@ -99,9 +99,6 @@ class IronwoodNoteSet {
       if (entry.status == IronwoodNoteStatus.spent) entry,
   ];
 
-  bool get hasCompleteSpendComponents =>
-      unspent.every((entry) => entry.status == IronwoodNoteStatus.spendable);
-
   static bool _isRebuildable(ZcashScannedNote note) =>
       note.recipient != null &&
       note.rseed != null &&

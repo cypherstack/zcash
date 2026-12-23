@@ -99,10 +99,6 @@ class ZcashAccountMetadata {
     required this.receiverKinds,
   });
 
-  bool get hasOrchard => receivers.orchard;
-  bool get hasSapling => receivers.sapling;
-  bool get hasTransparent => receivers.transparent;
-
   String get fingerprint => zcashAccountFingerprint(
     network: network,
     accountIndex: accountIndex,

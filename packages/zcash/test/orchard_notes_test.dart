@@ -46,7 +46,6 @@ void main() {
       expect(set.migratableZatoshis, 500000);
       expect(set.unspentZatoshis, 500000);
       expect(set.tracked.single.status, OrchardNoteStatus.migratable);
-      expect(set.hasCompleteSpendComponents, isTrue);
     });
 
     test('an observed spend removes the note', () {
@@ -123,7 +122,6 @@ void main() {
       expect(set.tracked.single.status, OrchardNoteStatus.incomplete);
       expect(set.migratableZatoshis, 0);
       expect(set.unspentZatoshis, 500000);
-      expect(set.hasCompleteSpendComponents, isFalse);
     });
 
     test('a note with no nullifier is untrackable, and still money', () {

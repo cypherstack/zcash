@@ -50,9 +50,9 @@ void main() {
       expect(accountMetadata.accountIndex, 0);
       expect(accountMetadata.ufvk, equals(ufvk));
       expect(accountMetadata.transparentAccountXpub, startsWith('tpub'));
-      expect(accountMetadata.hasOrchard, isTrue);
-      expect(accountMetadata.hasSapling, isTrue);
-      expect(accountMetadata.hasTransparent, isTrue);
+      expect(accountMetadata.receivers.orchard, isTrue);
+      expect(accountMetadata.receivers.sapling, isTrue);
+      expect(accountMetadata.receivers.transparent, isTrue);
 
       final viewingKeys = zcashNativeSeedToViewingKeys(
         seedHex: _seed,

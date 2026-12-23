@@ -332,21 +332,6 @@ Map<String, Object?> _decode(
   );
 }
 
-ZcashTransactionSummary decodeNativeTransaction({
-  required String txHex,
-  required ZcashNetwork network,
-  ZcashFfiBindings? bindings,
-}) {
-  final ffi = bindings ?? ZcashFfiBindings.instance;
-  final raw = ffi.decodeTransaction(txHex, network._ffiParam);
-  final json = parseNativeJsonObject(
-    raw,
-    context: 'decode_transaction/DynamicLibrary',
-    redactSensitive: [txHex],
-  );
-  return ZcashTransactionSummary.fromJson(json);
-}
-
 ZcashTransactionId transactionTxid({
   required String txHex,
   ZcashFfiBindings? bindings,

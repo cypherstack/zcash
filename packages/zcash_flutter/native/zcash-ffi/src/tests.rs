@@ -1194,7 +1194,7 @@ fn build_v4_empty_tx_hex() -> (String, String) {
 
 #[test]
 #[cfg(feature = "ironwood-tx-build")]
-fn decode_transaction_v7_preserves_coinbase_maturity_and_legacy_outpoints() {
+fn transaction_txid_reads_a_v7_coinbase() {
     use prover_shims::{BuildRng, NoProver};
     use zcash_primitives::transaction::{
         builder::{BuildConfig, Builder, V7CoinbaseConfig},
@@ -1236,146 +1236,13 @@ fn decode_transaction_v7_preserves_coinbase_maturity_and_legacy_outpoints() {
     let mut bytes = Vec::new();
     built.transaction().write(&mut bytes).unwrap();
     let hex = cptr(&hex::encode(bytes));
-    let decoded = result_value(zcash_ffi_decode_transaction(
-        hex.as_ptr(),
-        cptr("regtest").as_ptr(),
-    ));
-    assert_eq!(decoded["status"], "ok");
-    assert_eq!(decoded["version"], "v7");
-    assert_eq!(decoded["consensus_branch_id"], "nu8");
-    let transparent = &decoded["transparent"];
-    assert_eq!(transparent["vin"], 0);
-    assert_eq!(transparent["is_coinbase"], true);
-    assert_eq!(transparent["has_pq"], true);
-    assert_eq!(transparent["vout"], 1);
-    assert_eq!(transparent["outputs"][0]["output_index"], 0);
-    assert_eq!(transparent["outputs"][0]["value_zatoshis"], 20000);
     let ids = result_value(zcash_ffi_transaction_txid(hex.as_ptr()));
-    assert_eq!(ids["txid"], decoded["txid"]);
+    assert_eq!(ids["txid"], built.transaction().txid().to_string());
     assert_eq!(ids["auth_digest"].as_str().unwrap().len(), 64);
 }
 
 #[test]
-fn decode_transaction_v5_empty() {
-    let (tx_hex, txid) = build_v5_tx_hex(0, 0);
-    let hex_c = cptr(&tx_hex);
-    let net = cptr("main");
-    let v = result_value(zcash_ffi_decode_transaction(hex_c.as_ptr(), net.as_ptr()));
-    assert_eq!(v["status"], "ok", "unexpected: {v}");
-    assert_eq!(v["network"], "mainnet");
-    assert_eq!(v["version"], "v5");
-    assert_eq!(v["txid"], txid);
-    assert_eq!(v["consensus_branch_id"], "nu5");
-    // NU5 consensus branch ID (ZIP 252).
-    assert_eq!(v["consensus_branch_id_hex"], "c2d6d0b4");
-    assert_eq!(v["transparent"]["present"], false);
-    assert_eq!(v["sapling"]["present"], false);
-    assert_eq!(v["orchard"]["present"], false);
-    assert_eq!(v["sprout"]["present"], false);
-}
-
-#[test]
-fn decode_transaction_v5_transparent_counts() {
-    let (tx_hex, txid) = build_v5_tx_hex(1, 2);
-    let hex_c = cptr(&tx_hex);
-    let net = cptr("test");
-    let v = result_value(zcash_ffi_decode_transaction(hex_c.as_ptr(), net.as_ptr()));
-    assert_eq!(v["status"], "ok", "unexpected: {v}");
-    assert_eq!(v["network"], "testnet");
-    assert_eq!(v["version"], "v5");
-    assert_eq!(v["txid"], txid);
-    assert_eq!(v["transparent"]["present"], true);
-    assert_eq!(v["transparent"]["vin"], 1);
-    assert_eq!(v["transparent"]["vout"], 2);
-    assert_eq!(v["transparent"]["is_coinbase"], false);
-    assert_eq!(
-        v["transparent"]["inputs"][0]["prevout_txid"],
-        "0000000000000000000000000000000000000000000000000000000000000000"
-    );
-    assert_eq!(v["transparent"]["inputs"][0]["prevout_index"], 0);
-    assert_eq!(v["transparent"]["outputs"][0]["output_index"], 0);
-    assert_eq!(v["transparent"]["outputs"][0]["value_zatoshis"], 1000);
-    assert_eq!(
-        v["transparent"]["outputs"][0]["script_hex"],
-        format!("76a914{}88ac", "07".repeat(20))
-    );
-    assert_eq!(
-        v["transparent"]["outputs"][0]["address"],
-        ZcashAddress::from_transparent_p2pkh(NetworkType::Test, [7; 20]).encode()
-    );
-}
-
-#[test]
-fn decode_transaction_v4_has_null_branch() {
-    let (tx_hex, txid) = build_v4_empty_tx_hex();
-    let hex_c = cptr(&tx_hex);
-    let net = cptr("main");
-    let v = result_value(zcash_ffi_decode_transaction(hex_c.as_ptr(), net.as_ptr()));
-    assert_eq!(v["status"], "ok", "unexpected: {v}");
-    assert_eq!(v["version"], "v4");
-    assert_eq!(v["txid"], txid);
-    assert!(v["consensus_branch_id"].is_null());
-    assert!(v["consensus_branch_id_hex"].is_null());
-}
-
-#[test]
-fn decode_transaction_rejects_malformed_hex() {
-    let bad = cptr("not hex zz");
-    let net = cptr("main");
-    let v = result_value(zcash_ffi_decode_transaction(bad.as_ptr(), net.as_ptr()));
-    assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "invalid_hex");
-    let serialized = v.to_string();
-    assert!(
-        !serialized.contains("not hex"),
-        "raw input must not be echoed: {serialized}"
-    );
-}
-
-#[test]
-fn decode_transaction_rejects_garbage_bytes() {
-    let bad = cptr("deadbeef");
-    let net = cptr("main");
-    let v = result_value(zcash_ffi_decode_transaction(bad.as_ptr(), net.as_ptr()));
-    assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "invalid_transaction");
-    assert!(
-        !v.to_string().contains("deadbeef"),
-        "raw input must not be echoed"
-    );
-}
-
-#[test]
-fn decode_transaction_rejects_trailing_bytes() {
-    let (tx_hex, _) = build_v5_tx_hex(0, 0);
-    let with_trailing = format!("{tx_hex}00");
-    let hex_c = cptr(&with_trailing);
-    let net = cptr("main");
-    let v = result_value(zcash_ffi_decode_transaction(hex_c.as_ptr(), net.as_ptr()));
-    assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "invalid_transaction");
-}
-
-#[test]
-fn decode_transaction_rejects_unsupported_network() {
-    let (tx_hex, _) = build_v5_tx_hex(0, 0);
-    let hex_c = cptr(&tx_hex);
-    let net = cptr("bogus");
-    let v = result_value(zcash_ffi_decode_transaction(hex_c.as_ptr(), net.as_ptr()));
-    assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "unsupported_network");
-}
-
-#[test]
-fn decode_transaction_rejects_null_pointer() {
-    let net = cptr("main");
-    let v = result_value(zcash_ffi_decode_transaction(std::ptr::null(), net.as_ptr()));
-    assert_eq!(v["status"], "error");
-    assert_eq!(v["category"], "null_pointer");
-}
-
-#[test]
-fn transaction_txid_matches_decode_for_v5() {
+fn transaction_txid_reports_the_auth_digest_for_v5() {
     let (tx_hex, txid) = build_v5_tx_hex(1, 2);
     let hex_c = cptr(&tx_hex);
     let v = result_value(zcash_ffi_transaction_txid(hex_c.as_ptr()));
@@ -1412,6 +1279,15 @@ fn transaction_txid_rejects_garbage_bytes() {
     assert_eq!(v["status"], "error");
     assert_eq!(v["category"], "invalid_transaction");
     assert!(!v.to_string().contains("deadbeef"));
+}
+
+#[test]
+fn transaction_txid_rejects_trailing_bytes() {
+    let (tx_hex, _) = build_v5_tx_hex(0, 0);
+    let v = result_value(zcash_ffi_transaction_txid(
+        cptr(&format!("{tx_hex}00")).as_ptr(),
+    ));
+    assert_eq!(v["category"], "invalid_transaction");
 }
 
 #[test]
@@ -1551,11 +1427,6 @@ mod funded {
         result_value(zcash_ffi_fund_regtest_wallet(request.as_ptr()))
     }
 
-    fn decode(tx_hex: &str) -> Value {
-        let (tx, net) = (cptr(tx_hex), cptr("regtest"));
-        result_value(zcash_ffi_decode_transaction(tx.as_ptr(), net.as_ptr()))
-    }
-
     fn orchard_fvk(seed: [u8; 64]) -> FullViewingKey {
         let params = staged_regtest::params(None);
         let usk = UnifiedSpendingKey::from_seed(&params, &seed, AccountId::ZERO).unwrap();
@@ -1593,9 +1464,9 @@ mod funded {
 
     #[test]
     fn coins_go_to_orchard_below_nu63_and_to_ironwood_from_it_on() {
-        for (activation, version, branch, pool, other) in [
-            (11, "v5", "nu6.2", "orchard", "ironwood"),
-            (10, "v6", "nu6.3", "ironwood", "orchard"),
+        for (activation, version, branch) in [
+            (11, TxVersion::V5, BranchId::Nu6_2),
+            (10, TxVersion::V6, BranchId::Nu6_3),
         ] {
             let mut request = request();
             request["nu63_activation_height"] = activation.into();
@@ -1605,17 +1476,16 @@ mod funded {
             assert_eq!(v["fee_zatoshis"], 20000);
             assert!(!v.to_string().contains(TEST_SEED_HEX));
 
-            let tx_hex = v["transaction"].as_str().unwrap();
-            let decoded = decode(tx_hex);
-            assert_eq!(decoded["txid"], v["txid"]);
-            assert_eq!(decoded["version"], version);
-            assert_eq!(decoded["consensus_branch_id"], branch);
-            assert_eq!(decoded["transparent"]["vin"], 2);
-            assert_eq!(decoded["transparent"]["vout"], 0);
-            assert_eq!(decoded[pool]["actions"], 2);
-            assert_eq!(decoded[other]["present"], false);
+            let raw = hex::decode(v["transaction"].as_str().unwrap()).unwrap();
+            let tx = read_full_transaction(&raw).unwrap();
+            assert_eq!(v["txid"], tx.txid().to_string());
+            assert_eq!(tx.version(), version);
+            assert_eq!(tx.consensus_branch_id(), branch);
+            let coins = tx.transparent_bundle().unwrap();
+            assert_eq!((coins.vin().len(), coins.vout().len()), (2, 0));
+            let actions = [tx.orchard_bundle(), tx.ironwood_bundle()]
+                .map(|bundle| bundle.map(|b| b.actions().len()));
 
-            let tx = read_full_transaction(&hex::decode(tx_hex).unwrap()).unwrap();
             let params = staged_regtest::params(Some(activation));
             let usk = UnifiedSpendingKey::from_seed(
                 &params,
@@ -1631,9 +1501,12 @@ mod funded {
                 &tx,
                 &keys,
             );
-            let received = match pool {
-                "orchard" => found.orchard_outputs(),
-                _ => found.ironwood_outputs(),
+            let received = if activation == 11 {
+                assert_eq!(actions, [Some(2), None]);
+                found.orchard_outputs()
+            } else {
+                assert_eq!(actions, [None, Some(2)]);
+                found.ironwood_outputs()
             };
             assert_eq!(received.len(), 1);
             assert_eq!(received[0].note().0.value().inner(), 80000);
@@ -1699,18 +1572,19 @@ mod funded {
     }
 
     #[test]
-    fn an_nu7_transaction_is_decoded_under_its_branch() {
+    fn an_nu7_transaction_is_read_under_its_branch() {
         // ZIP 317 asks 1000 for an action from NU7 on.
         use zcash_primitives::transaction::builder::NU7_DEFAULT_TX_EXPIRY_DELTA;
         let to = test_fvk().address_at(0u32, Scope::External);
         let tx = transaction(staged_regtest::nu7_params(), &[payment(to, 96000, b"")]);
-        let decoded = decode(&to_hex(&tx));
-        assert_eq!(decoded["status"], "ok", "{decoded}");
-        assert_eq!(decoded["version"], "v6");
-        assert_eq!(decoded["consensus_branch_id"], "nu7");
-        assert_eq!(decoded["consensus_branch_id_hex"], "77190ad9");
-        assert_eq!(decoded["expiry_height"], 10 + NU7_DEFAULT_TX_EXPIRY_DELTA);
-        assert_eq!(decoded["ironwood"]["present"], true);
+        let read = read_full_transaction(&hex::decode(to_hex(&tx)).unwrap()).unwrap();
+        assert_eq!(read.version(), TxVersion::V6);
+        assert_eq!(read.consensus_branch_id(), BranchId::Nu7);
+        assert_eq!(
+            u32::from(read.expiry_height()),
+            10 + NU7_DEFAULT_TX_EXPIRY_DELTA
+        );
+        assert!(read.ironwood_bundle().is_some());
         let ids = result_value(zcash_ffi_transaction_txid(cptr(&to_hex(&tx)).as_ptr()));
         assert_eq!(ids["txid"], tx.txid().to_string());
         assert_eq!(ids["auth_digest"].as_str().unwrap().len(), 64);

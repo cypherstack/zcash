@@ -96,9 +96,6 @@ class SaplingNoteSet {
       if (entry.status == SaplingNoteStatus.spent) entry,
   ];
 
-  bool get hasCompleteSpendComponents =>
-      unspent.every((entry) => entry.status == SaplingNoteStatus.spendable);
-
   static bool _isRebuildable(ZcashScannedNote note) =>
       note.recipient != null &&
       (note.rseed != null || note.rcm != null) &&

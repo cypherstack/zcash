@@ -26,14 +26,6 @@ external Pointer<Utf8> _zcashFfiDecodeAddress(
   Pointer<Utf8> p1,
 );
 
-@Native<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>(
-  symbol: 'zcash_ffi_decode_transaction',
-)
-external Pointer<Utf8> _zcashFfiDecodeTransaction(
-  Pointer<Utf8> p0,
-  Pointer<Utf8> p1,
-);
-
 @Native<Void Function(Pointer<Utf8>)>(symbol: 'zcash_ffi_free_string')
 external void _zcashFfiFreeString(Pointer<Utf8> p0);
 
@@ -180,11 +172,6 @@ final Map<String, Pointer<Void> Function()> _addresses = {
       Native.addressOf<
             NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>
           >(_zcashFfiDecodeAddress)
-          .cast(),
-  'zcash_ffi_decode_transaction': () =>
-      Native.addressOf<
-            NativeFunction<Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>
-          >(_zcashFfiDecodeTransaction)
           .cast(),
   'zcash_ffi_free_string': () =>
       Native.addressOf<NativeFunction<Void Function(Pointer<Utf8>)>>(

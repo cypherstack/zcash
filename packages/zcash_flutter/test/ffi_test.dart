@@ -101,9 +101,9 @@ void main() {
           expect(metadata.accountIndex, 0);
           expect(metadata.ufvk, startsWith('uview'));
           expect(metadata.transparentAccountXpub, startsWith('xpub'));
-          expect(metadata.hasOrchard, isTrue);
-          expect(metadata.hasSapling, isTrue);
-          expect(metadata.hasTransparent, isTrue);
+          expect(metadata.receivers.orchard, isTrue);
+          expect(metadata.receivers.sapling, isTrue);
+          expect(metadata.receivers.transparent, isTrue);
           expect(metadata.receivers.total, 3);
           expect(
             metadata.receiverKinds.map((receiver) => receiver.kind),
@@ -565,93 +565,9 @@ void main() {
   );
 
   group(
-    'FFI transaction decode',
+    'FFI transaction id',
     skip: _libAvailable ? false : 'ZCASH_FFI_LIB not set',
     () {
-      test('decodeNativeTransaction summarizes a v5 transparent tx', () {
-        final summary = decodeNativeTransaction(
-          txHex: _v5TransparentTxHex,
-          network: ZcashNetwork.testnet,
-        );
-        expect(summary.network, ZcashAddressNetwork.testnet);
-        expect(summary.version, ZcashTransactionVersion.v5);
-        expect(summary.txid, equals(_v5TransparentTxid));
-        expect(summary.consensusBranchId, equals('nu5'));
-        expect(summary.consensusBranchIdHex, equals('c2d6d0b4'));
-        expect(summary.transparent.present, isTrue);
-        expect(summary.transparent.vin, 1);
-        expect(summary.transparent.vout, 2);
-        expect(summary.transparent.isCoinbase, isFalse);
-        expect(
-          summary.transparent.inputs.single.prevoutTxid,
-          '0000000000000000000000000000000000000000000000000000000000000000',
-        );
-        expect(summary.transparent.inputs.single.prevoutIndex, 0);
-        expect(summary.transparent.outputs, hasLength(2));
-        expect(summary.transparent.outputs.first.outputIndex, 0);
-        expect(summary.transparent.outputs.first.valueZatoshis, 1000);
-        expect(summary.transparent.outputs.first.scriptHex, isEmpty);
-        expect(summary.transparent.outputs.first.address, isNull);
-        expect(summary.sapling.present, isFalse);
-        expect(summary.orchard.present, isFalse);
-        expect(summary.sprout.present, isFalse);
-      });
-
-      test('decodeNativeTransaction reports null branch for a v4 tx', () {
-        final summary = decodeNativeTransaction(
-          txHex: _v4EmptyTxHex,
-          network: ZcashNetwork.mainnet,
-        );
-        expect(summary.version, ZcashTransactionVersion.v4);
-        expect(summary.txid, equals(_v4EmptyTxid));
-        expect(summary.consensusBranchId, isNull);
-        expect(summary.consensusBranchIdHex, isNull);
-      });
-
-      test('decodeNativeTransaction rejects malformed hex without echo', () {
-        const bad = 'nothexzz';
-        expect(
-          () => decodeNativeTransaction(
-            txHex: bad,
-            network: ZcashNetwork.mainnet,
-          ),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              allOf(contains('invalid_hex'), isNot(contains(bad))),
-            ),
-          ),
-        );
-      });
-
-      test('decodeNativeTransaction rejects garbage bytes without echo', () {
-        const garbage = 'deadbeef';
-        expect(
-          () => decodeNativeTransaction(
-            txHex: garbage,
-            network: ZcashNetwork.mainnet,
-          ),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              allOf(contains('invalid_transaction'), isNot(contains(garbage))),
-            ),
-          ),
-        );
-      });
-
-      test('zcashNativeDecodeTransaction accepts regtest network', () {
-        final summary = zcashNativeDecodeTransaction(
-          txHex: _v5TransparentTxHex,
-          network: 'regtest',
-        );
-        expect(summary.network, ZcashAddressNetwork.regtest);
-        expect(summary.version, ZcashTransactionVersion.v5);
-        expect(summary.transparent.vout, 2);
-      });
-
       test('transactionTxid returns txid and v5 auth digest', () {
         final id = transactionTxid(txHex: _v5TransparentTxHex);
         expect(id.txid, equals(_v5TransparentTxid));
@@ -712,22 +628,16 @@ void main() {
           );
 
       test('sends every coin, less the fee, to the pool of its height', () {
-        for (final (activation, version) in [
-          (11, ZcashTransactionVersion.v5),
-          (10, ZcashTransactionVersion.v6),
-        ]) {
+        // Below NU6.3 a v5 transaction, and from it on a v6 one.
+        for (final (activation, version) in [(11, '05'), (10, '06')]) {
           final funding = fund(activation: activation);
           expect(funding.feeZatoshis, 20000);
           expect(funding.valueZatoshis, 100000);
-          final decoded = decodeNativeTransaction(
-            txHex: funding.transactionHex,
-            network: ZcashNetwork.regtest,
+          expect(funding.transactionHex, startsWith('${version}000080'));
+          expect(
+            transactionTxid(txHex: funding.transactionHex).txid,
+            funding.txid,
           );
-          expect(decoded.txid, funding.txid);
-          expect(decoded.version, version);
-          expect(decoded.transparent.vin, 2);
-          expect(decoded.orchard.present, activation == 11);
-          expect(decoded.ironwood.present, activation == 10);
         }
       });
 

@@ -29,9 +29,9 @@ void main() {
       expect(metadata.accountIndex, 7);
       expect(metadata.ufvk, 'uviewtest1example');
       expect(metadata.transparentAccountXpub, 'tpubexample');
-      expect(metadata.hasOrchard, isTrue);
-      expect(metadata.hasSapling, isTrue);
-      expect(metadata.hasTransparent, isTrue);
+      expect(metadata.receivers.orchard, isTrue);
+      expect(metadata.receivers.sapling, isTrue);
+      expect(metadata.receivers.transparent, isTrue);
       expect(metadata.receivers.total, 3);
       expect(metadata.receiverKinds[0].kind, ZcashAddressReceiverType.orchard);
       expect(metadata.receiverKinds[2].pool, ZcashAddressPool.transparent);

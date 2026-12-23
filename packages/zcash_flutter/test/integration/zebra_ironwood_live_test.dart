@@ -85,18 +85,8 @@ void main() {
         );
         expect(built.valueZatoshis, coinbase!.satoshis - built.feeZatoshis);
 
-        final decoded = decodeNativeTransaction(
-          txHex: built.transactionHex,
-          network: ZcashNetwork.regtest,
-          bindings: ffi,
-        );
-        expect(decoded.version, ZcashTransactionVersion.v5);
-        expect(
-          decoded.consensusBranchId,
-          'nu6.2',
-          reason: 'below activation the chain is on NU6.2, and so must this be',
-        );
-        expect(decoded.orchard.actions, 2);
+        // Below activation, a v5 transaction.
+        expect(built.transactionHex, startsWith('05000080'));
         preActivationTxHex = built.transactionHex;
         preActivationTxid = built.txid;
 
@@ -173,15 +163,8 @@ void main() {
           bindings: ffi,
         );
 
-        final decoded = decodeNativeTransaction(
-          txHex: built.transactionHex,
-          network: ZcashNetwork.regtest,
-          bindings: ffi,
-        );
-        expect(decoded.version, ZcashTransactionVersion.v6);
-        expect(decoded.consensusBranchId, 'nu6.3');
-        expect(decoded.ironwood.actions, 2);
-        expect(decoded.orchard.present, isFalse);
+        // Only a v6 transaction can hold an Ironwood bundle.
+        expect(built.transactionHex, startsWith('06000080'));
 
         final txid = await harness!.client.sendRawTransaction(
           built.transactionHex,
