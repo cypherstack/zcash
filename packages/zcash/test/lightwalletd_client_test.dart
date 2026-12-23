@@ -232,46 +232,6 @@ void main() {
       expect(state.orchardTree, 'orchard-tree');
     });
 
-    test('getLatestTreeState returns Orchard tree data', () async {
-      await _stopServer();
-      await _startServer(
-        _FakeStreamer(
-          latestTreeState: lwd.TreeState()
-            ..height = Int64(124)
-            ..hash = 'latest-tree-hash'
-            ..orchardTree = 'latest-orchard-tree',
-        ),
-      );
-
-      final state = await _client!.getLatestTreeState();
-
-      expect(state.height, Int64(124));
-      expect(state.orchardTree, 'latest-orchard-tree');
-    });
-
-    test('getSubtreeRoots streams Orchard root shapes', () async {
-      await _stopServer();
-      await _startServer(
-        _FakeStreamer(
-          subtreeRoots: [
-            SubtreeRoot()
-              ..rootHash = [1, 2, 3, 4]
-              ..completingBlockHash = [5, 6, 7, 8]
-              ..completingBlockHeight = Int64(125),
-          ],
-        ),
-      );
-      final arg = GetSubtreeRootsArg()
-        ..shieldedProtocol = ShieldedProtocol.orchard
-        ..startIndex = 2
-        ..maxEntries = 1;
-
-      final roots = await _client!.getSubtreeRoots(arg).toList();
-
-      expect(roots, hasLength(1));
-      expect(roots.single.rootHash, [1, 2, 3, 4]);
-    });
-
     test('getBlockRange preserves Orchard actions and metadata', () async {
       await _stopServer();
       await _startServer(
@@ -336,13 +296,13 @@ void main() {
       await _stopServer();
       await _startServer(
         _FakeStreamer(
-          latestTreeState: lwd.TreeState()
+          treeState: lwd.TreeState()
             ..height = Int64(3428142)
             ..orchardTree = 'orchard-tree',
         ),
       );
       // Empty is the proto3 default, not an empty-tree anchor.
-      final state = await _client!.getLatestTreeState();
+      final state = await _client!.getTreeStateAtHeight(3428142);
       expect(state.hasIronwoodTree(), isFalse);
       expect(state.ironwoodTree, isEmpty);
     });
@@ -390,29 +350,6 @@ void main() {
       expect(tx.ironwoodActions.single.nullifier, [5]);
       expect(blocks.single.chainMetadata.orchardCommitmentTreeSize, 88);
       expect(blocks.single.chainMetadata.ironwoodCommitmentTreeSize, 5);
-    });
-
-    test('subtree roots can be requested for the Ironwood pool', () async {
-      await _stopServer();
-      await _startServer(
-        _FakeStreamer(
-          subtreeRoots: [
-            SubtreeRoot()
-              ..rootHash = [1, 2, 3, 4]
-              ..completingBlockHeight = Int64(3428200),
-          ],
-        ),
-      );
-      final arg = GetSubtreeRootsArg()
-        ..shieldedProtocol = ShieldedProtocol.ironwood
-        ..startIndex = 0
-        ..maxEntries = 1;
-
-      final roots = await _client!.getSubtreeRoots(arg).toList();
-      expect(arg.shieldedProtocol, ShieldedProtocol.ironwood);
-      expect(ShieldedProtocol.ironwood.value, 2);
-      expect(PoolType.IRONWOOD.value, 4);
-      expect(roots, hasLength(1));
     });
   });
 
@@ -510,53 +447,17 @@ void main() {
       expect(blocks.last.height, Int64(104));
     });
 
-    test('requests transparent compact data by pool type', () async {
-      final fake = _FakeStreamer(
-        lightdInfo: LightdInfo()..lightwalletProtocolVersion = 'v0.6.0',
-        blocks: [CompactBlock()..height = Int64(100)],
+    test('asks an old server for the blocks but not for pools', () async {
+      final range = BlockRange()
+        ..start = (BlockID()..height = Int64(100))
+        ..end = (BlockID()..height = Int64(104));
+      expect(await _client!.getBlockRange(range).toList(), hasLength(5));
+      range.poolTypes.add(PoolType.SAPLING);
+      await expectLater(
+        _client!.getBlockRange(range).toList(),
+        throwsA(isA<LightwalletdClientException>()),
       );
-      await _stopServer();
-      await _startServer(fake);
-
-      await _client!
-          .getBlockRangeByHeight(
-            100,
-            100,
-            poolTypes: const [PoolType.TRANSPARENT],
-          )
-          .toList();
-
-      expect(fake.lastBlockRangeRequest!.poolTypes, [PoolType.TRANSPARENT]);
     });
-
-    test(
-      'refuses pool filtering when the server does not advertise it',
-      () async {
-        final fake = _FakeStreamer(
-          lightdInfo: LightdInfo()..lightwalletProtocolVersion = 'v0.3.6',
-        );
-        await _stopServer();
-        await _startServer(fake);
-
-        await expectLater(
-          _client!
-              .getBlockRangeByHeight(
-                100,
-                100,
-                poolTypes: const [PoolType.TRANSPARENT],
-              )
-              .toList(),
-          throwsA(
-            isA<LightwalletdClientException>().having(
-              (error) => error.message,
-              'message',
-              contains('v0.4.0'),
-            ),
-          ),
-        );
-        expect(fake.lastBlockRangeRequest, isNull);
-      },
-    );
 
     test('allows the inclusive genesis range 0..0', () async {
       await _stopServer();
@@ -610,6 +511,125 @@ void main() {
     });
   });
 
+  group('LightwalletdClient.getBlockRangeByHeight', () {
+    CompactBlock block(int height, {int firstIndex = 0}) => CompactBlock()
+      ..height = Int64(height)
+      ..vtx.add(CompactTx()..index = Int64(firstIndex));
+
+    Future<_FakeStreamer> serve(
+      List<CompactBlock> blocks, {
+      String version = 'v0.5.0',
+    }) async {
+      final fake = _FakeStreamer(
+        lightdInfo: LightdInfo()..lightwalletProtocolVersion = version,
+        blocks: blocks,
+      );
+      await _startServer(fake);
+      return fake;
+    }
+
+    tearDown(_stopServer);
+
+    test('asks for every pool, and for the version once', () async {
+      final fake = await serve([block(100), block(101)]);
+      for (var i = 0; i < 2; i++) {
+        final blocks = await _client!.getBlockRangeByHeight(100, 101).toList();
+        expect(blocks.map((b) => b.height.toInt()), [100, 101]);
+      }
+      expect(fake.lastBlockRangeRequest!.start.height.toInt(), 100);
+      expect(fake.lastBlockRangeRequest!.end.height.toInt(), 101);
+      final pools = fake.lastBlockRangeRequest!.poolTypes;
+      expect(pools, [
+        PoolType.TRANSPARENT,
+        PoolType.SAPLING,
+        PoolType.ORCHARD,
+        PoolType.IRONWOOD,
+      ]);
+      expect(pools.map((pool) => pool.value), [1, 2, 3, 4]);
+      expect(fake.infoRequests, 1);
+    });
+
+    test('takes a server of a later version', () async {
+      for (final version in ['v0.6.0', '0.10.2', 'v1.0.0-rc.1']) {
+        final fake = await serve([block(100)], version: version);
+        expect(servesWalletBlocks(fake.lightdInfo!), isTrue, reason: version);
+        final blocks = await _client!.getBlockRangeByHeight(100, 100).toList();
+        expect(blocks, hasLength(1), reason: version);
+        await _stopServer();
+      }
+    });
+
+    test('refuses a server that does not know every pool', () async {
+      for (final version in ['', 'unknown', 'v0.3.6', 'v0.4.9']) {
+        final fake = await serve([block(100)], version: version);
+        expect(servesWalletBlocks(fake.lightdInfo!), isFalse, reason: version);
+        await expectLater(
+          _client!.getBlockRangeByHeight(100, 100).toList(),
+          throwsA(
+            isA<LightwalletdClientException>().having(
+              (error) => error.message,
+              'message',
+              contains('0.5.0'),
+            ),
+          ),
+          reason: version,
+        );
+        expect(fake.lastBlockRangeRequest, isNull, reason: version);
+        await _stopServer();
+      }
+    });
+
+    test('refuses a block that is not the next one of the range', () async {
+      for (final heights in [
+        [101],
+        [100, 100],
+        [100, 102],
+        // More than was asked for.
+        [100, 101, 102],
+      ]) {
+        await serve([for (final height in heights) block(height)]);
+        final got = <int>[];
+        await expectLater(
+          _client!
+              .getBlockRangeByHeight(100, 101)
+              .map((block) => got.add(block.height.toInt()))
+              .toList(),
+          throwsA(
+            isA<LightwalletdClientException>().having(
+              (error) => error.message,
+              'message',
+              contains('block ${heights.last} out of turn'),
+            ),
+          ),
+          reason: '$heights',
+        );
+        expect(got, heights.sublist(0, heights.length - 1));
+        await _stopServer();
+      }
+    });
+
+    test('refuses a block without its coinbase transaction', () async {
+      final incomplete = [
+        block(101, firstIndex: 1),
+        CompactBlock()..height = Int64(101),
+      ];
+      for (final second in incomplete) {
+        await serve([block(100), second]);
+        await expectLater(
+          _client!.getBlockRangeByHeight(100, 101).toList(),
+          throwsA(
+            isA<LightwalletdClientException>().having(
+              (error) => error.message,
+              'message',
+              contains('coinbase transaction out of block 101'),
+            ),
+          ),
+        );
+        await _stopServer();
+      }
+    });
+  });
+
   group('LightwalletdClient.sendTransaction', () {
     setUp(
       () => _startServer(
@@ -644,60 +664,6 @@ void main() {
       expect(resp.errorMessage, 'invalid transaction');
     });
   });
-
-  group('LightwalletdClient.getAddressUtxos', () {
-    late _FakeStreamer fake;
-
-    setUp(() {
-      fake = _FakeStreamer(
-        addressUtxos: [
-          GetAddressUtxosReply()
-            ..address = 'tmAccount'
-            ..txid = List<int>.generate(32, (index) => index)
-            ..index = 3
-            ..script = [0x51]
-            ..valueZat = Int64(45000)
-            ..height = Int64(77),
-        ],
-      );
-      return _startServer(fake);
-    });
-
-    tearDown(_stopServer);
-
-    test('returns the complete bounded UTXO snapshot request', () async {
-      final replies = await _client!.getAddressUtxos(
-        const ['tmAccount'],
-        startHeight: 40,
-        maxEntries: 200,
-      );
-
-      expect(replies, hasLength(1));
-      expect(replies.single.valueZat, Int64(45000));
-      expect(fake.lastAddressUtxosRequest!.addresses, ['tmAccount']);
-      expect(fake.lastAddressUtxosRequest!.startHeight, Int64(40));
-      expect(fake.lastAddressUtxosRequest!.maxEntries, 200);
-    });
-
-    test('enforces the configured RPC deadline', () async {
-      await _stopServer();
-      await _startServer(
-        _FakeStreamer(addressUtxoDelay: const Duration(seconds: 1)),
-      );
-      await _client!.close();
-      _client = LightwalletdClient(
-        host: 'localhost',
-        port: _server!.port!,
-        useTls: false,
-        rpcTimeout: const Duration(milliseconds: 20),
-      );
-
-      expect(
-        _client!.getAddressUtxos(const ['tmAccount']),
-        throwsA(isA<GrpcError>()),
-      );
-    });
-  });
 }
 
 class _FakeStreamer extends CompactTxStreamerServiceBase {
@@ -705,33 +671,27 @@ class _FakeStreamer extends CompactTxStreamerServiceBase {
   final List<CompactBlock>? blocks;
   final SendResponse? sendResponse;
   final lwd.TreeState? treeState;
-  final lwd.TreeState? latestTreeState;
-  final List<SubtreeRoot>? subtreeRoots;
   final Object? rangeError;
-  final List<GetAddressUtxosReply>? addressUtxos;
-  final Duration? addressUtxoDelay;
 
   /// How long each block of a range takes to come.
   final Duration? blockDelay;
-  GetAddressUtxosArg? lastAddressUtxosRequest;
   BlockRange? lastBlockRangeRequest;
+  var infoRequests = 0;
 
   _FakeStreamer({
     this.lightdInfo,
     this.blocks,
     this.sendResponse,
     this.treeState,
-    this.latestTreeState,
-    this.subtreeRoots,
     this.rangeError,
-    this.addressUtxos,
-    this.addressUtxoDelay,
     this.blockDelay,
   });
 
   @override
-  Future<LightdInfo> getLightdInfo(ServiceCall call, Empty request) async =>
-      lightdInfo ?? LightdInfo();
+  Future<LightdInfo> getLightdInfo(ServiceCall call, Empty request) async {
+    infoRequests++;
+    return lightdInfo ?? LightdInfo();
+  }
 
   @override
   Future<BlockID> getLatestBlock(ServiceCall call, ChainSpec request) async =>
@@ -819,13 +779,13 @@ class _FakeStreamer extends CompactTxStreamerServiceBase {
   Future<lwd.TreeState> getLatestTreeState(
     ServiceCall call,
     Empty request,
-  ) async => latestTreeState ?? treeState ?? lwd.TreeState();
+  ) async => lwd.TreeState();
 
   @override
   Stream<SubtreeRoot> getSubtreeRoots(
     ServiceCall call,
     GetSubtreeRootsArg request,
-  ) => Stream.fromIterable(subtreeRoots ?? const []);
+  ) => const Stream.empty();
 
   @override
   Future<GetAddressUtxosReplyList> getAddressUtxos(
@@ -837,12 +797,7 @@ class _FakeStreamer extends CompactTxStreamerServiceBase {
   Stream<GetAddressUtxosReply> getAddressUtxosStream(
     ServiceCall call,
     GetAddressUtxosArg request,
-  ) async* {
-    lastAddressUtxosRequest = request.deepCopy();
-    final delay = addressUtxoDelay;
-    if (delay != null) await Future<void>.delayed(delay);
-    yield* Stream.fromIterable(addressUtxos ?? const []);
-  }
+  ) => const Stream.empty();
 
   @override
   Future<PingResponse> ping(ServiceCall call, lwd.Duration request) async =>

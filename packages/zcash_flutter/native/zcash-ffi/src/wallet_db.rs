@@ -3,6 +3,8 @@
 pub(crate) mod selection;
 #[cfg(test)]
 mod sync_tests;
+#[cfg(test)]
+mod transparent_tests;
 mod views;
 use crate::wallet_recovery::{Delivery, Recovery};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -24,7 +26,10 @@ use zcash_client_backend::{
     proto::compact_formats::CompactBlock,
 };
 use zcash_client_backend::{
-    data_api::{Account, AccountBirthday, AccountPurpose, WalletRead, WalletWrite},
+    data_api::{
+        Account, AccountBirthday, AccountPurpose, OutputStatusFilter, TransactionDataRequest,
+        WalletRead, WalletWrite,
+    },
     proto::service::TreeState,
 };
 use zcash_client_sqlite::{error::SqliteClientError, AccountUuid};
@@ -33,6 +38,7 @@ use zcash_client_sqlite::{
     wallet::init::{WalletMigrationError, WalletMigrator},
     WalletDb,
 };
+use zcash_keys::address::TransparentReceiver;
 use zcash_primitives::transaction::Transaction;
 use zcash_protocol::consensus::NetworkUpgrade;
 use zcash_protocol::consensus::{BlockHeight, BranchId};
@@ -45,6 +51,11 @@ pub(crate) fn confirmations() -> zcash_client_backend::data_api::wallet::Confirm
         false,
     )
 }
+
+/// What the tables of a wallet's file hold. A file of another format is
+/// refused: one of format 2 was scanned without the transparent data of the
+/// blocks, and would show too little money.
+const FORMAT: u32 = 3;
 
 struct WalletIdentity;
 
@@ -74,7 +85,7 @@ impl RusqliteMigration for WalletIdentity {
             revision INTEGER NOT NULL DEFAULT 0,
             value TEXT
         );
-        INSERT INTO ext_stack_data (kind) VALUES ('pending'), ('projection')",
+        INSERT INTO ext_stack_data (kind) VALUES ('pending')",
         )?;
         tx.execute_batch(crate::wallet_recovery::WALLET_RECOVERY_SCHEMA)?;
         Ok(())
@@ -346,8 +357,12 @@ impl Wallet {
     > {
         use zcash_keys::keys::transparent::gap_limits::GapLimits;
 
-        // Match Stack's public discovery window on both BIP 44 branches.
-        let gap = std::num::NonZeroU32::new(20).unwrap();
+        // A scan finds what pays an address it watches: those through this many
+        // past the last one used, on both BIP 44 branches. The usual gap is 20.
+        // Payments need not be mined in the order in which their addresses were
+        // handed out, and one that is mined before its address is watched takes
+        // a rescan to find. No server learns of these addresses.
+        let gap = std::num::NonZeroU32::new(200).unwrap();
         let defaults = GapLimits::default();
         WalletDb::from_connection(
             &mut self.conn,
@@ -392,17 +407,17 @@ impl Wallet {
         if create {
             migrate(&mut instance)?;
             instance.conn.execute(
-                "INSERT INTO ext_stack_identity VALUES(1,?,?,2,?,?,NULL)",
-                (wallet, network, fingerprint, activation),
+                "INSERT INTO ext_stack_identity VALUES(1,?,?,?,?,?,NULL)",
+                (wallet, network, FORMAT, fingerprint, activation),
             )?;
         }
         let birthday:Option<Vec<u8>>=instance.conn.query_row(
-            "SELECT birthday FROM ext_stack_identity WHERE id=1 AND wallet=? AND network=? AND format=2 AND fingerprint=? AND activation IS ?",
-            (wallet,network,fingerprint,activation), |r|r.get(0))?;
+            "SELECT birthday FROM ext_stack_identity WHERE id=1 AND wallet=? AND network=? AND format=? AND fingerprint=? AND activation IS ?",
+            (wallet,network,FORMAT,fingerprint,activation), |r|r.get(0))?;
         if !create {
             // A store made by an earlier release takes the schema migrations
             // added since, once it is known to be this wallet's. A change that
-            // the migrator cannot carry needs a new format number above.
+            // the migrator cannot carry needs a new `FORMAT`.
             migrate(&mut instance)?;
         }
         match (instance.db().get_account_ids()?.as_slice(), birthday) {
@@ -458,37 +473,35 @@ impl Wallet {
         let bytes = prior.encode_to_vec();
         let birthday = AccountBirthday::from_treestate(prior, None).map_err(|_| Unavailable)?;
         let existing = self.account;
-        let (id, revision) =
-            self.db()
-                .transactionally_with_extension(|db, ext| -> ResultOf<_> {
-                    if let Some(id) = existing {
-                        ext.query_row(
-                            "SELECT 1 FROM ext_stack_identity WHERE birthday=?",
-                            [&bytes],
-                            |_| Ok(()),
-                        )?;
-                        return Ok((id, update_projection(ext, req)?));
-                    }
-                    let imported = db.import_account_ufvk(
-                        "Stack",
-                        &ufvk,
-                        &birthday,
-                        AccountPurpose::Spending { derivation: None },
-                        None,
-                    )?;
-                    if ext.execute(
-                        "UPDATE ext_stack_identity SET birthday=? WHERE birthday IS NULL",
+        let id = self
+            .db()
+            .transactionally_with_extension(|db, ext| -> ResultOf<_> {
+                if let Some(id) = existing {
+                    ext.query_row(
+                        "SELECT 1 FROM ext_stack_identity WHERE birthday=?",
                         [&bytes],
-                    )? != 1
-                    {
-                        return Err(Unavailable);
-                    }
-                    Ok((imported.id(), update_projection(ext, req)?))
-                })?;
+                        |_| Ok(()),
+                    )?;
+                    return Ok(id);
+                }
+                let imported = db.import_account_ufvk(
+                    "Stack",
+                    &ufvk,
+                    &birthday,
+                    AccountPurpose::Spending { derivation: None },
+                    None,
+                )?;
+                if ext.execute(
+                    "UPDATE ext_stack_identity SET birthday=? WHERE birthday IS NULL",
+                    [&bytes],
+                )? != 1
+                {
+                    return Err(Unavailable);
+                }
+                Ok(imported.id())
+            })?;
         self.account = Some(id);
-        let mut info = self.info()?;
-        info["revision"] = json!(revision);
-        Ok(info)
+        self.info()
     }
 
     fn prior(&self) -> ResultOf<TreeState> {
@@ -560,7 +573,12 @@ impl Wallet {
 
     /// Scans `blocks`, which follow the block of `prior`, or the birthday's
     /// when there is no `prior`. Blocks that do not continue the chain of the
-    /// wallet are not stored, and `reorg` is the height they part at.
+    /// wallet are not stored, and the reply is the height they part at, a
+    /// `reorg`. Otherwise it is the block that the wallet is `scanned` up to.
+    ///
+    /// That is not always the last one. Blocks can bring an address into view
+    /// that an older transaction of the wallet pays too. No block was searched
+    /// for a spend of that coin, so the wallet goes back to its birthday.
     fn scan(&mut self, req: &Value) -> ResultOf<Value> {
         self.account.ok_or(Unavailable)?;
         let params = self.params;
@@ -596,29 +614,68 @@ impl Wallet {
         let result = self
             .db()
             .transactionally_with_extension(|db, ext| -> ResultOf<_> {
+                // The coins from blocks below these, spent ones too.
+                let older_coins = || {
+                    ext.query_row(
+                        "SELECT COUNT(*) FROM transparent_received_outputs o
+                         JOIN transactions t ON t.id_tx=o.transaction_id
+                         WHERE t.mined_height<?",
+                        [u32::from(from)],
+                        |r| r.get::<_, u32>(0),
+                    )
+                };
+                let known = older_coins()?;
                 db.update_chain_tip(end)?;
-                chain::scan_cached_blocks(&params, &blocks, db, from, &anchor, blocks.0.len())
-                    .map_err(|e| {
-                        if let chain::error::Error::Scan(e) = e {
-                            if e.is_continuity_error() {
-                                reorg = Some(u32::from(e.at_height()));
+                let mut watched = db.get_transparent_receiver_accounts()?;
+                loop {
+                    chain::scan_cached_blocks(&params, &blocks, db, from, &anchor, blocks.0.len())
+                        .map_err(|e| {
+                            if let chain::error::Error::Scan(e) = e {
+                                if e.is_continuity_error() {
+                                    reorg = Some(u32::from(e.at_height()));
+                                }
                             }
-                        }
-                        Unavailable
-                    })?;
+                            Unavailable
+                        })?;
+                    // Upstream looks for the addresses watched when it starts.
+                    // A payment brings more into view, and these blocks may
+                    // pay those too.
+                    let before =
+                        std::mem::replace(&mut watched, db.get_transparent_receiver_accounts()?);
+                    if !blocks.pays(|to| watched.contains_key(to) && !before.contains_key(to)) {
+                        break;
+                    }
+                }
                 if db
                     .block_fully_scanned()?
                     .is_none_or(|b| b.block_height() < end)
                 {
                     return Err(Unavailable);
                 }
-                observe_transparent(db, params, req)?;
-                update_projection(ext, req)
+                if older_coins()? != known {
+                    // The coins and the addresses stay in the database.
+                    let birthday = birthday.to_chain_state().map_err(|_| Unavailable)?;
+                    let scanned = u32::from(birthday.block_height());
+                    db.truncate_to_chain_state(birthday)?;
+                    return Ok(json!({"scanned":scanned}));
+                }
+                // A payment to a TEX address goes through an ephemeral address
+                // of the wallet (ZIP 320). Upstream holds the coin there back
+                // for the second transaction until that one has expired, and
+                // asks for a check that the coin is unspent. These blocks are
+                // that check.
+                for request in db.transaction_data_requests()? {
+                    if let TransactionDataRequest::TransactionsInvolvingAddress(check) = request {
+                        if check.output_status_filter() == &OutputStatusFilter::Unspent {
+                            db.notify_address_checked(check, end)?;
+                        }
+                    }
+                }
+                Ok(json!({"scanned":u32::from(end)}))
             });
-        match (result, reorg) {
-            (Ok(revision), _) => Ok(json!({"revision":revision,"scanned":u32::from(end)})),
-            (_, Some(height)) => Ok(json!({"reorg":height})),
-            _ => Err(Unavailable),
+        match reorg {
+            Some(height) => Ok(json!({"reorg":height})),
+            None => result,
         }
     }
 
@@ -638,54 +695,50 @@ impl Wallet {
             .get("prior")
             .map(|v| tree_state(v, crate::network_type_label(self.params.kind)))
             .transpose()?;
-        let (revision, scanned) =
-            self.db()
-                .transactionally_with_extension(|db, ext| -> ResultOf<_> {
-                    if let Some(birth) = birthday {
-                        let h = target.map(u64::from).unwrap_or(birth.height);
-                        if h == birth.height {
-                            let prior = supplied.unwrap_or(birth);
-                            if prior.height != h {
-                                return Err(Unavailable);
-                            }
-                            db.truncate_to_chain_state(
-                                prior.to_chain_state().map_err(|_| Unavailable)?,
-                            )?;
-                            ext.execute(
-                                "UPDATE ext_stack_identity SET birthday=? WHERE id=1",
-                                [prior.encode_to_vec()],
-                            )?;
-                        } else {
-                            let height =
-                                BlockHeight::from_u32(u32::try_from(h).map_err(|_| Unavailable)?);
-                            if h < birth.height
-                                || db
-                                    .block_fully_scanned()?
-                                    .is_none_or(|b| b.block_height() < height)
+        self.db()
+            .transactionally_with_extension(|db, ext| -> ResultOf<_> {
+                if let Some(birth) = birthday {
+                    let h = target.map(u64::from).unwrap_or(birth.height);
+                    if h == birth.height {
+                        let prior = supplied.unwrap_or(birth);
+                        if prior.height != h {
+                            return Err(Unavailable);
+                        }
+                        db.truncate_to_chain_state(
+                            prior.to_chain_state().map_err(|_| Unavailable)?,
+                        )?;
+                        ext.execute(
+                            "UPDATE ext_stack_identity SET birthday=? WHERE id=1",
+                            [prior.encode_to_vec()],
+                        )?;
+                    } else {
+                        let height =
+                            BlockHeight::from_u32(u32::try_from(h).map_err(|_| Unavailable)?);
+                        if h < birth.height
+                            || db
+                                .block_fully_scanned()?
+                                .is_none_or(|b| b.block_height() < height)
+                        {
+                            return Err(Unavailable);
+                        }
+                        if let Some(prior) = supplied {
+                            let state = prior.to_chain_state().map_err(|_| Unavailable)?;
+                            if state.block_height() != height
+                                || db.get_block_hash(height)? != Some(state.block_hash())
                             {
                                 return Err(Unavailable);
                             }
-                            if let Some(prior) = supplied {
-                                let state = prior.to_chain_state().map_err(|_| Unavailable)?;
-                                if state.block_height() != height
-                                    || db.get_block_hash(height)? != Some(state.block_hash())
-                                {
-                                    return Err(Unavailable);
-                                }
-                                db.truncate_to_chain_state(state)?;
-                            } else if db.truncate_to_height(height)? != height {
-                                return Err(Unavailable);
-                            }
+                            db.truncate_to_chain_state(state)?;
+                        } else if db.truncate_to_height(height)? != height {
+                            return Err(Unavailable);
                         }
-                    } else if target.is_some() || supplied.is_some() {
-                        return Err(Unavailable);
                     }
-                    let scanned = db
-                        .block_fully_scanned()?
-                        .map(|b| u32::from(b.block_height()));
-                    Ok((update_projection(ext, req)?, scanned))
-                })?;
-        Ok(json!({"revision":revision,"scanned":scanned}))
+                } else if target.is_some() || supplied.is_some() {
+                    return Err(Unavailable);
+                }
+                Ok(())
+            })?;
+        self.info()
     }
 
     fn balances(&mut self) -> ResultOf<Value> {
@@ -725,10 +778,12 @@ impl Wallet {
         Ok(json!({"birthday":birthday,"scanned":scanned,"hash":hash}))
     }
 
-    fn read(&self, kind: &str) -> ResultOf<Value> {
+    /// The document that the application keeps in the wallet's file, and its
+    /// revision.
+    fn read(&self) -> ResultOf<Value> {
         let (revision, encoded): (i64, Option<String>) = self.conn.query_row(
-            "SELECT revision,value FROM ext_stack_data WHERE kind=?",
-            [kind],
+            "SELECT revision,value FROM ext_stack_data WHERE kind='pending'",
+            [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let value = encoded
@@ -737,38 +792,23 @@ impl Wallet {
             .map_err(|_| Unavailable)?;
         Ok(json!({"revision":revision,"value":value}))
     }
-}
 
-fn write(
-    ext: &zcash_client_sqlite::ExtensionTransaction,
-    kind: &str,
-    req: &Value,
-) -> ResultOf<i64> {
-    let version = req["revision"].as_i64().ok_or(Unavailable)?;
-    let next = version.checked_add(1).ok_or(Unavailable)?;
-    let value = match req.get("value") {
-        Some(v) if v.is_object() => Some(v.to_string()),
-        Some(Value::Null) => None,
-        _ => return Err(Unavailable),
-    };
-    if ext.execute(
-        "UPDATE ext_stack_data SET value=?,revision=? WHERE kind=? AND revision=?",
-        (value, next, kind, version),
-    )? != 1
-    {
-        return Err(Unavailable);
-    }
-    Ok(next)
-}
-
-fn update_projection(
-    ext: &zcash_client_sqlite::ExtensionTransaction,
-    req: &Value,
-) -> ResultOf<Option<i64>> {
-    match (req.get("value"), req.get("revision")) {
-        (None, None) => Ok(None),
-        _ if req.get("kind").is_some_and(|v| v != "projection") => Err(Unavailable),
-        _ => write(ext, "projection", req).map(Some),
+    /// Replaces the document of the application, if it still has the revision
+    /// that the new one was made from.
+    fn write(&mut self, req: &Value) -> ResultOf<Value> {
+        let revision = req["revision"].as_i64().ok_or(Unavailable)?;
+        let next = revision.checked_add(1).ok_or(Unavailable)?;
+        let value = match req.get("value") {
+            Some(v) if v.is_object() => Some(v.to_string()),
+            Some(Value::Null) => None,
+            _ => return Err(Unavailable),
+        };
+        let sql = "UPDATE ext_stack_data SET value=?,revision=?
+                   WHERE kind='pending' AND revision=?";
+        if self.conn.execute(sql, (value, next, revision))? != 1 {
+            return Err(Unavailable);
+        }
+        Ok(json!({"revision":next}))
     }
 }
 
@@ -780,59 +820,6 @@ fn read_mined(params: &WalletNetwork, raw: &[u8], height: BlockHeight) -> Result
         .ok()
         .filter(|tx| reader.is_empty() && tx.consensus_branch_id() == branch)
         .ok_or(Unavailable)
-}
-
-fn observe_transparent<W>(db: &mut W, params: WalletNetwork, req: &Value) -> ResultOf<()>
-where
-    W: WalletWrite + WalletRead<Error = SqliteClientError>,
-{
-    if let Some(observations) = req.get("transparent_transactions") {
-        let tip = db.block_fully_scanned()?.ok_or(Unavailable)?.block_height();
-        let mut pending = Vec::new();
-        for observation in observations.as_array().ok_or(Unavailable)? {
-            let height = observation["height"]
-                .as_u64()
-                .and_then(|h| u32::try_from(h).ok())
-                .filter(|h| *h > 0 && *h <= u32::from(tip))
-                .map(BlockHeight::from)
-                .ok_or(Unavailable)?;
-            let raw = hex::decode(string(observation, "hex")?).map_err(|_| Unavailable)?;
-            let transaction = read_mined(&params, &raw, height)?;
-            if db
-                .get_block_hash(height)?
-                .is_none_or(|hash| observation["block_hash"] != hex::encode(hash.0))
-                || observation["txid"] != transaction.txid().to_string()
-                || db
-                    .get_tx_height(transaction.txid())?
-                    .is_some_and(|known| known != height)
-                || transaction.transparent_bundle().is_none()
-            {
-                return Err(Unavailable);
-            }
-            pending.push((transaction, height));
-        }
-        // History need not be in address order. Upstream ignores an
-        // unknown receiver until another deposit advances the gap,
-        // or a spend until its funding outpoint is known.
-        while !pending.is_empty() {
-            let before = pending.len();
-            for (transaction, height) in std::mem::take(&mut pending) {
-                zcash_client_backend::data_api::wallet::decrypt_and_store_transaction(
-                    &params,
-                    db,
-                    &transaction,
-                    Some(height),
-                )?;
-                if db.get_tx_height(transaction.txid())? != Some(height) {
-                    pending.push((transaction, height));
-                }
-            }
-            if pending.len() == before {
-                return Err(Unavailable);
-            }
-        }
-    }
-    Ok(())
 }
 
 pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
@@ -893,20 +880,8 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
         "block" => wallet.block(req),
         "scan" => wallet.scan(req),
         "rewind" => wallet.rewind(req),
-        "read" => wallet.read(string(req, "kind")?),
-        "write" => {
-            let kind = string(req, "kind")?;
-            let params = wallet.params;
-            wallet.db().transactionally_with_extension(|db, ext| {
-                if kind == "projection" {
-                    observe_transparent(db, params, req)?;
-                } else if req.get("transparent_transactions").is_some() {
-                    return Err(Unavailable);
-                }
-                let revision = write(ext, kind, req)?;
-                Ok(json!({"revision":revision}))
-            })
-        }
+        "read" => wallet.read(),
+        "write" => wallet.write(req),
         _ => Err(Unavailable),
     }
 }
@@ -982,12 +957,26 @@ impl Batch {
                 .decode(encoded.as_str().ok_or(Unavailable)?)
                 .map_err(|_| Unavailable)?;
             let block = CompactBlock::decode(data.as_slice()).map_err(|_| Unavailable)?;
-            if !compact_block_fields_are_well_formed(&block) {
+            // Every block has a coinbase transaction, which pays into one pool
+            // or another. A server that sends a block without it leaves out
+            // what is transparent, and with that the coins of the wallet.
+            let coinbase = block.vtx.iter().any(|tx| tx.index == 0);
+            if !coinbase || !compact_block_fields_are_well_formed(&block) {
                 return Err(Unavailable);
             }
             batch.push(block);
         }
         Ok(Self(batch))
+    }
+
+    /// Whether an output pays an address that `matches`.
+    fn pays(&self, matches: impl Fn(&TransparentReceiver) -> bool) -> bool {
+        self.0
+            .iter()
+            .flat_map(|block| &block.vtx)
+            .flat_map(|tx| &tx.vout)
+            .filter_map(|out| out.to_txout().ok()?.recipient_address())
+            .any(|address| matches(&address.into()))
     }
 }
 

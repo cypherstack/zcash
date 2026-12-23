@@ -12,9 +12,22 @@ void main() {
         'created': 100,
         'source': 'ironwood',
         'nullifiers': ['22' * 32],
+        'outpoints': <Object?>[],
         'payments': [
-          {'address': 'ua', 'pool': 'ironwood', 'amount': 7, 'memo': '616263'},
-          {'address': 't', 'pool': 'transparent', 'amount': 5, 'memo': null},
+          {
+            'address': 'ua',
+            'pool': 'ironwood',
+            'amount': 7,
+            'memo': '616263',
+            'own': false,
+          },
+          {
+            'address': 't',
+            'pool': 'transparent',
+            'amount': 5,
+            'memo': null,
+            'own': true,
+          },
         ],
       },
       {
@@ -25,19 +38,47 @@ void main() {
         'created': 109,
         'source': 'sapling',
         'nullifiers': ['44' * 32, '55' * 32],
+        'outpoints': <Object?>[],
         'payments': [
-          {'address': null, 'pool': 'ironwood', 'amount': 9, 'memo': null},
+          {
+            'address': null,
+            'pool': 'ironwood',
+            'amount': 9,
+            'memo': null,
+            'own': true,
+          },
+        ],
+      },
+      {
+        'txid': '66' * 32,
+        'accepted': true,
+        'fee': 15000,
+        'expiry': 151,
+        'created': 110,
+        'source': 'transparent',
+        'nullifiers': <Object?>[],
+        'outpoints': ['${'77' * 32}:1'],
+        'payments': [
+          {
+            'address': null,
+            'pool': 'ironwood',
+            'amount': 11,
+            'memo': null,
+            'own': true,
+          },
         ],
       },
     ],
   };
 
   test('the sends of the wallet database are read as they are', () {
-    final [payment, move] = ZcashWalletSend.listFromJson(reply);
+    final [payment, move, coins] = ZcashWalletSend.listFromJson(reply);
     expect(payment.txid, '11' * 32);
     expect(payment.accepted, isFalse);
     expect(payment.source, ZcashSendSource.ironwood);
     expect(payment.nullifiers, {'22' * 32});
+    expect(payment.outpoints, isEmpty);
+    expect([for (final paid in payment.payments) paid.own], [false, true]);
     expect(payment.amountZatoshis, 12);
     expect(payment.feeZatoshis, 10000);
     expect(payment.createdHeight, 100);
@@ -49,6 +90,9 @@ void main() {
     expect(move.source, ZcashSendSource.sapling);
     expect(move.nullifiers, hasLength(2));
     expect(move.payments.single.address, isNull);
+    expect(coins.source, ZcashSendSource.transparent);
+    expect(coins.nullifiers, isEmpty);
+    expect(coins.outpoints, {'${'77' * 32}:1'});
   });
 
   test('the block at the expiry height is the last that can hold a send', () {
@@ -60,10 +104,16 @@ void main() {
 
   test('a pool or a source this version does not know is refused', () {
     for (final change in [
-      {'source': 'transparent'},
+      {'source': 'sprout'},
       {
         'payments': [
-          {'address': null, 'pool': 'sprout', 'amount': 1, 'memo': null},
+          {
+            'address': null,
+            'pool': 'sprout',
+            'amount': 1,
+            'memo': null,
+            'own': true,
+          },
         ],
       },
     ]) {

@@ -24,10 +24,7 @@ use zcash_client_backend::{
     wallet::OvkPolicy,
 };
 use zcash_client_sqlite::{util::SystemClock, AccountUuid, ReceivedNoteId, WalletDb};
-use zcash_keys::{
-    address::Address,
-    keys::{transparent::TransparentKeyScope, UnifiedSpendingKey},
-};
+use zcash_keys::{address::Address, keys::UnifiedSpendingKey};
 use zcash_primitives::{
     block::BlockHash,
     transaction::{
@@ -301,13 +298,6 @@ pub(super) fn prepare(
     }
     let coins = if pool.is_none() {
         let inputs = selected.iter().map(outpoint).collect::<Result<Vec<_>>>()?;
-        if let Some(excluded) = req.get("excluded") {
-            for coin in excluded.as_array().ok_or(Unavailable)? {
-                if inputs.contains(&outpoint(coin)?) {
-                    return Err(Unavailable);
-                }
-            }
-        }
         wallet_db::selection::selected_coins(&db, account, target.into(), &inputs)?
     } else {
         vec![]
@@ -541,17 +531,13 @@ fn sign(
         let metadata = db
             .get_transparent_address_metadata(account, &coin.recipient())?
             .ok_or(Unavailable)?;
-        let scope = metadata.scope().ok_or(Unavailable)?;
-        if !matches!(
-            scope,
-            TransparentKeyScope::INTERNAL | TransparentKeyScope::EXTERNAL
-        ) {
-            return Err(Unavailable);
-        }
         let key = usk
             .transparent()
             .ok_or(Unavailable)?
-            .derive_secret_key(scope, metadata.address_index().ok_or(Unavailable)?)
+            .derive_secret_key(
+                metadata.scope().ok_or(Unavailable)?,
+                metadata.address_index().ok_or(Unavailable)?,
+            )
             .map_err(|_| Unavailable)?;
         signer.sign_transparent(i, &key).map_err(|_| Unavailable)?;
     }

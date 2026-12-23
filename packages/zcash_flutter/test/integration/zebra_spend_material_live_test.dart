@@ -122,6 +122,7 @@ void main() {
           expect(send.payments.single.address, kIronwoodProofUnifiedAddress);
           expect(send.payments.single.amountZatoshis, note.value ~/ 2);
           expect(send.payments.single.memoHex, '616263');
+          expect(send.payments.single.own, isTrue);
         }
 
         check((await sends()).single);
@@ -131,7 +132,7 @@ void main() {
         final page = await db({
           'op': 'history',
           'offset': 0,
-          'revision': view['revision'],
+          'hash': view['hash'],
         });
         final payment = (page['entries'] as List).cast<Map>().first;
         expect(payment['height'], height);
@@ -167,11 +168,5 @@ Future<AddressUtxo> _oneMatureCoin(ZebraHarness zebra, int chainHeight) async {
   final utxos = await zebra.client.getAddressUtxos([
     kIronwoodProofMinerAddress,
   ]);
-  return TransparentCoinSet.fromUtxos(
-    utxos: utxos,
-    chainHeight: chainHeight,
-    coinbaseOutpoints: {
-      for (final utxo in utxos) '${utxo.txid}:${utxo.outputIndex}',
-    },
-  ).spendable.first.utxo;
+  return utxos.firstWhere((utxo) => utxo.height + 100 <= chainHeight + 1);
 }

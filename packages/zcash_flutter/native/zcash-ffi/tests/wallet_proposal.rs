@@ -12,9 +12,13 @@ use zcash_client_backend::data_api::{
     chain::BlockSource,
     testing::{AddressType, IronwoodFvk, TestBuilder},
 };
+use zcash_client_backend::proto::compact_formats::CompactTx;
 use zcash_client_sqlite::testing::{db::TestDbFactory, BlockCache};
 use zcash_ffi::wallet_db::access;
-use zcash_keys::keys::{UnifiedAddressRequest, UnifiedSpendingKey};
+use zcash_keys::{
+    address::{Address, UnifiedAddress},
+    keys::{UnifiedAddressRequest, UnifiedSpendingKey},
+};
 use zcash_protocol::{
     consensus::{NetworkUpgrade, TestNetwork},
     value::Zatoshis,
@@ -110,7 +114,18 @@ fn fixture(
     sim.generate_empty_block();
     let mut blocks = vec![];
     sim.cache()
-        .with_blocks::<_, Infallible>(None, None, |block| {
+        .with_blocks::<_, Infallible>(None, None, |mut block| {
+            // The builder leaves the coinbase transaction out.
+            if block.vtx.iter().all(|tx| tx.index != 0) {
+                let txid = block.hash.clone();
+                block.vtx.insert(
+                    0,
+                    CompactTx {
+                        txid,
+                        ..Default::default()
+                    },
+                );
+            }
             blocks.push(STANDARD.encode(block.encode_to_vec()));
             Ok(())
         })
@@ -462,6 +477,19 @@ fn open_applies_a_migration_the_store_lacks() {
 }
 
 #[test]
+fn a_store_that_was_scanned_without_transparent_data_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = json!({"op":"create","path":dir.path().join("wallet.db"),"wallet":"fixture","network":"main","fingerprint":"00".repeat(32)});
+    let handle = access(&req, &KEY).unwrap()["handle"].clone();
+    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+    req["op"] = json!("open");
+    inject(&dir, "UPDATE ext_stack_identity SET format = 2");
+    assert!(access(&req, &KEY).is_err());
+    inject(&dir, "UPDATE ext_stack_identity SET format = 3");
+    assert!(access(&req, &KEY).is_ok());
+}
+
+#[test]
 fn failed_delivery_insert_rolls_back_extraction_before_transport() {
     failed_handoff(
         "CREATE TRIGGER fail BEFORE INSERT ON ext_wallet_delivery
@@ -538,17 +566,26 @@ fn sends_tell_a_payment_from_its_handoff_on() {
     let dir = tempfile::tempdir().unwrap();
     let (mut open, handle, mut req, advance) = fixture(&dir, false, 1, false);
     assert!(sends(&handle).is_empty());
-    let own = {
-        let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
-            .activating_through(NetworkUpgrade::Nu6_3, 100_000u32.into())
-            .unwrap();
-        UnifiedSpendingKey::from_seed(&network, &SEED, zip32::AccountId::ZERO)
-            .unwrap()
-            .default_address(UnifiedAddressRequest::ORCHARD)
-            .0
-            .encode(&network)
+    let network = TestBuilder::<(), ()>::DEFAULT_NETWORK
+        .activating_through(NetworkUpgrade::Nu6_3, 100_000u32.into())
+        .unwrap();
+    let key = UnifiedSpendingKey::from_seed(&network, &SEED, zip32::AccountId::ZERO).unwrap();
+    let address = |request| key.default_address(request).0;
+    let own = address(UnifiedAddressRequest::ORCHARD).encode(&network);
+    // Someone else's, but for a receiver of the wallet that is not paid.
+    let to = req["payments"][0]["address"].as_str().unwrap();
+    let Some(Address::Unified(stranger)) = Address::decode(&network, to) else {
+        panic!("not a Unified Address");
     };
-    let to = req["payments"][0]["address"].clone();
+    let to = UnifiedAddress::from_receivers(
+        stranger.orchard().copied(),
+        address(UnifiedAddressRequest::ALLOW_ALL).sapling().copied(),
+        None,
+        None,
+        None,
+    );
+    let to = json!(to.unwrap().encode(&network));
+    req["payments"][0]["address"] = to.clone();
     let payments = req["payments"].as_array_mut().unwrap();
     payments.push(json!({"address":own,"pool":"ironwood","amount":30_000}));
     req["action"] = json!("prepare");
@@ -569,14 +606,15 @@ fn sends_tell_a_payment_from_its_handoff_on() {
     assert_eq!(sent["expiry"], req["expiry"]);
     assert_eq!(sent["created"], req["tip"]);
     assert_eq!(sent["nullifiers"], req["nullifiers"]);
+    assert_eq!(sent["outpoints"], json!([]));
     let mut paid = sent["payments"].as_array().unwrap().clone();
     // The order of the outputs is random. The change is not among them.
     paid.sort_by_key(|p| p["amount"].as_u64());
     assert_eq!(
         json!(paid),
         json!([
-            {"address":own,"pool":"ironwood","amount":30_000,"memo":null},
-            {"address":to,"pool":"ironwood","amount":100_000,"memo":"616263"},
+            {"address":own,"pool":"ironwood","amount":30_000,"memo":null,"own":true},
+            {"address":to,"pool":"ironwood","amount":100_000,"memo":"616263","own":false},
         ])
     );
     assert!(sent.get("hex").is_none() && sent.get("raw").is_none());
@@ -585,7 +623,7 @@ fn sends_tell_a_payment_from_its_handoff_on() {
     access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
     open["op"] = json!("open");
     let handle = access(&open, &KEY).unwrap()["handle"].clone();
-    assert_eq!(sends(&handle), [sent.clone()]);
+    assert_eq!(sends(&handle), std::slice::from_ref(sent));
     let retry = call(
         &json!({"op":"delivery","action":"begin","handle":handle,"migration":false,"retry":true,"txid":signed["txid"]}),
     );
@@ -685,7 +723,7 @@ fn a_refused_send_is_not_listed_and_a_sapling_move_pays_the_wallet() {
     assert_eq!(sent[0]["fee"], signed["fee"]);
     assert_eq!(
         sent[0]["payments"],
-        json!([{"address":null,"pool":"ironwood","amount":signed["amount"],"memo":null}])
+        json!([{"address":null,"pool":"ironwood","amount":signed["amount"],"memo":null,"own":true}])
     );
     answer(&handle, &signed, &first["attempt"], "refused");
     assert!(sends(&handle).is_empty());

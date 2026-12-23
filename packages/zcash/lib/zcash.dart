@@ -29,8 +29,6 @@ export 'src/models/orchard_notes.dart';
 export 'src/models/account_balance.dart';
 export 'src/models/note_store.dart';
 export 'src/models/transparent_coins.dart';
-export 'src/models/transparent_state.dart';
-export 'src/models/transparent_sync.dart';
 export 'src/models/ironwood_selection.dart';
 export 'src/models/wallet_send.dart';
 export 'src/models/zip318_migration.dart';

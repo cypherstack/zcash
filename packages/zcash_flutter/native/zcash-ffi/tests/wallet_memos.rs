@@ -9,6 +9,7 @@ use std::{
     ffi::{CStr, CString},
 };
 use zcash_client_backend::data_api::{chain::BlockSource, testing::TestBuilder};
+use zcash_client_backend::proto::compact_formats::CompactTx;
 use zcash_client_sqlite::testing::{db::TestDbFactory, BlockCache};
 use zcash_ffi::wallet_db::access;
 use zcash_keys::keys::{UnifiedAddressRequest, UnifiedSpendingKey};
@@ -45,7 +46,18 @@ fn scanned(dir: &tempfile::TempDir) -> (Value, Value) {
     }
     let mut blocks = vec![];
     sim.cache()
-        .with_blocks::<_, Infallible>(None, None, |block| {
+        .with_blocks::<_, Infallible>(None, None, |mut block| {
+            // The builder leaves the coinbase transaction out.
+            if block.vtx.iter().all(|tx| tx.index != 0) {
+                let txid = block.hash.clone();
+                block.vtx.insert(
+                    0,
+                    CompactTx {
+                        txid,
+                        ..Default::default()
+                    },
+                );
+            }
             blocks.push(STANDARD.encode(block.encode_to_vec()));
             Ok(())
         })

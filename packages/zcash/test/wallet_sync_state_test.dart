@@ -37,9 +37,7 @@ void main() {
       expect(wallet.sapling.coveredThrough, isNull);
       expect(wallet.orchard.coveredThrough, isNull);
       expect(wallet.ironwood.coveredThrough, isNull);
-      expect(wallet.transparent.network, ZcashAddressNetwork.regtest);
-      expect(wallet.transparent.accountFingerprint, _fingerprint);
-      expect(wallet.transparent.outputs, isEmpty);
+      expect(wallet.transparent, isEmpty);
     });
   });
 

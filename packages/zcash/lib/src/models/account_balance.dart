@@ -24,7 +24,7 @@ class ZcashAccountBalance {
 
   factory ZcashAccountBalance.fromScan({
     required ZcashScanResult scan,
-    TransparentCoinSet? transparent,
+    List<ZcashTransparentCoin> transparent = const [],
   }) {
     return ZcashAccountBalance._(
       sapling: SaplingNoteSet.fromScan(notes: scan.notes, spends: scan.spends),
@@ -33,13 +33,7 @@ class ZcashAccountBalance {
         notes: scan.notes,
         spends: scan.spends,
       ),
-      transparent:
-          transparent ??
-          TransparentCoinSet.fromUtxos(
-            utxos: const [],
-            chainHeight: 0,
-            coinbaseOutpoints: const {},
-          ),
+      transparent: transparent,
     );
   }
 
@@ -47,7 +41,7 @@ class ZcashAccountBalance {
     required SaplingNoteStore sapling,
     required OrchardNoteStore orchard,
     required IronwoodNoteStore ironwood,
-    TransparentCoinSet? transparent,
+    List<ZcashTransparentCoin> transparent = const [],
   }) {
     final fingerprints = <String>{
       for (final f in [
@@ -67,13 +61,7 @@ class ZcashAccountBalance {
       sapling: sapling.noteSet,
       orchard: orchard.noteSet,
       ironwood: ironwood.noteSet,
-      transparent:
-          transparent ??
-          TransparentCoinSet.fromUtxos(
-            utxos: const [],
-            chainHeight: 0,
-            coinbaseOutpoints: const {},
-          ),
+      transparent: transparent,
     );
   }
 
@@ -83,9 +71,12 @@ class ZcashAccountBalance {
 
   final IronwoodNoteSet ironwood;
 
-  final TransparentCoinSet transparent;
+  final List<ZcashTransparentCoin> transparent;
 
-  int get transparentZatoshis => transparent.totalZatoshis;
+  /// The coins of [transparent], also those that cannot be moved now. A coin
+  /// is the wallet's until a block holds what spends it.
+  int get transparentZatoshis =>
+      transparent.fold(0, (sum, coin) => sum + coin.valueZatoshis);
 
   int get totalZatoshis =>
       sapling.unspentZatoshis +
@@ -112,20 +103,8 @@ class ZcashAccountBalance {
     'transparent': transparentZatoshis,
   };
 
-  int get unusableZatoshis =>
-      (sapling.unspentZatoshis - sapling.spendableZatoshis) +
-      (orchard.unspentZatoshis - orchard.migratableZatoshis) +
-      (ironwood.unspentZatoshis - ironwood.spendableZatoshis) +
-      transparent.maturingZatoshis;
-
   int get untrackableZatoshis =>
       sapling.untrackableZatoshis +
       orchard.untrackableZatoshis +
       ironwood.untrackableZatoshis;
-
-  bool get isFullyUsable =>
-      sapling.hasCompleteSpendComponents &&
-      orchard.hasCompleteSpendComponents &&
-      ironwood.hasCompleteSpendComponents &&
-      transparent.maturingZatoshis == 0;
 }

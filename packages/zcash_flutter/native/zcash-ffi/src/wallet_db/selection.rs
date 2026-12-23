@@ -15,10 +15,31 @@ use zcash_client_backend::data_api::{
 };
 use zcash_client_backend::wallet::{Note, ReceivedNote, WalletTransparentOutput};
 use zcash_client_sqlite::{util::SystemClock, AccountUuid, ReceivedNoteId, WalletDb};
+use zcash_keys::address::TransparentReceiver;
 #[cfg(test)]
 use zcash_protocol::consensus::BlockHeight;
 use zcash_protocol::ShieldedPool;
 use zcash_transparent::bundle::OutPoint;
+
+/// The coins at `addresses` that a transaction mined at `target` can spend.
+pub(crate) fn spendable_coins(
+    db: &WalletDb<impl Borrow<Connection>, WalletNetwork, SystemClock, BuildRng>,
+    addresses: HashSet<TransparentReceiver>,
+    target: TargetHeight,
+) -> ResultOf<HashSet<OutPoint>> {
+    Ok(db
+        .get_spendable_transparent_outputs_for_addresses(
+            &addresses.into_iter().collect::<Vec<_>>(),
+            target,
+            ConfirmationsPolicy::MIN,
+            SpendPurpose::Shielding,
+            CoinbaseFilter::AllTransparentOutputs,
+            LockFilter::Policy(&LockedInputPolicy::Exclude),
+        )?
+        .into_iter()
+        .map(|o| o.outpoint().clone())
+        .collect())
+}
 
 // WalletDb filters by address. Intersect its eligible set with the exact
 // outpoints so that two coins at one receiver remain independently selectable.
@@ -53,18 +74,7 @@ pub(crate) fn selected_coins(
             .ok_or(Unavailable)?,
         );
     }
-    let mut eligible: HashSet<_> = db
-        .get_spendable_transparent_outputs_for_addresses(
-            &addresses.into_iter().collect::<Vec<_>>(),
-            target,
-            ConfirmationsPolicy::MIN,
-            SpendPurpose::Shielding,
-            CoinbaseFilter::AllTransparentOutputs,
-            LockFilter::Policy(&LockedInputPolicy::Exclude),
-        )?
-        .into_iter()
-        .map(|o| o.outpoint().clone())
-        .collect();
+    let mut eligible = spendable_coins(db, addresses, target)?;
     if inputs.iter().all(|input| eligible.remove(input)) {
         Ok(coins)
     } else {

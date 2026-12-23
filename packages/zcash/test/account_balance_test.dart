@@ -47,23 +47,19 @@ ZcashScanResult _scan({
   spends: spends,
 );
 
-TransparentCoinSet _transparent(
-  List<AddressUtxo> utxos, {
-  int chainHeight = 500,
-  Set<String> coinbase = const {},
-}) => TransparentCoinSet.fromUtxos(
-  utxos: utxos,
-  chainHeight: chainHeight,
-  coinbaseOutpoints: coinbase,
-);
-
-AddressUtxo _utxo(int satoshis) => AddressUtxo(
+ZcashTransparentCoin _coin(
+  int value, {
+  ZcashTransparentCoinStatus status = ZcashTransparentCoinStatus.spendable,
+}) => ZcashTransparentCoin(
   address: 'tmExample',
   txid: 'cc' * 32,
   outputIndex: 0,
-  script: '76a914',
-  satoshis: satoshis,
+  valueZatoshis: value,
   height: 100,
+  blockHash: 'dd' * 32,
+  blockTime: 1800000000,
+  isCoinbase: status == ZcashTransparentCoinStatus.immature,
+  status: status,
 );
 
 void main() {
@@ -77,7 +73,7 @@ void main() {
             _note(pool: 'ironwood', value: 400000, nullifier: 'a3' * 32),
           ],
         ),
-        transparent: _transparent([_utxo(50000)]),
+        transparent: [_coin(50000)],
       );
 
       expect(balance.byPool, {
@@ -88,7 +84,6 @@ void main() {
       });
       expect(balance.totalZatoshis, 750000);
       expect(balance.transparentZatoshis, 50000);
-      expect(balance.isFullyUsable, isTrue);
     });
 
     test('Orchard value is migratable and never counted as spendable', () {
@@ -115,7 +110,7 @@ void main() {
     test('transparent value is not folded into the spendable total', () {
       final balance = ZcashAccountBalance.fromScan(
         scan: _scan(),
-        transparent: _transparent([_utxo(700000)]),
+        transparent: [_coin(700000)],
       );
 
       expect(balance.spendableZatoshis, 0);
@@ -145,7 +140,7 @@ void main() {
       expect(balance.totalZatoshis, 600000);
     });
 
-    test('notes that cannot be moved are money, and are reported as such', () {
+    test('notes that cannot be moved are still money', () {
       final balance = ZcashAccountBalance.fromScan(
         scan: _scan(
           notes: [
@@ -162,39 +157,28 @@ void main() {
 
       expect(balance.spendableZatoshis, 0);
       expect(balance.totalZatoshis, 500000);
-      expect(balance.unusableZatoshis, 500000);
-      expect(balance.isFullyUsable, isFalse);
     });
 
-    test('an empty wallet is zero everywhere and fully usable', () {
+    test('an empty wallet is zero everywhere', () {
       final balance = ZcashAccountBalance.fromScan(scan: _scan());
 
       expect(balance.totalZatoshis, 0);
       expect(balance.spendableZatoshis, 0);
       expect(balance.migratableZatoshis, 0);
-      expect(balance.unusableZatoshis, 0);
-      expect(
-        balance.isFullyUsable,
-        isTrue,
-        reason: 'nothing is missing from a wallet that holds nothing',
-      );
     });
 
-    test('an immature coinbase coin is held, and not usable', () {
-      final coin = _utxo(625000000);
+    test('a coin that cannot be moved now is still money', () {
       final balance = ZcashAccountBalance.fromScan(
         scan: _scan(),
-        transparent: _transparent(
-          [coin],
-          chainHeight: 150,
-          coinbase: {'${coin.txid}:0'},
-        ),
+        transparent: [
+          _coin(100000),
+          _coin(625000000, status: ZcashTransparentCoinStatus.immature),
+          _coin(900, status: ZcashTransparentCoinStatus.uneconomic),
+          _coin(40000000, status: ZcashTransparentCoinStatus.held),
+        ],
       );
 
-      expect(balance.totalZatoshis, 625000000);
-      expect(balance.unusableZatoshis, 625000000);
-      expect(balance.isFullyUsable, isFalse);
-      expect(balance.transparent.nextMaturityHeight, 100 + 99);
+      expect(balance.totalZatoshis, 665100900);
     });
 
     test('the per-pool sets are the ones a send path takes', () {
@@ -233,7 +217,7 @@ void main() {
           _note(pool: 'ironwood', value: 400000, nullifier: 'a3' * 32),
         ],
       );
-      final transparent = _transparent([_utxo(50000)]);
+      final transparent = [_coin(50000)];
       final fromScan = ZcashAccountBalance.fromScan(
         scan: scan,
         transparent: transparent,
@@ -259,8 +243,6 @@ void main() {
       expect(fromScan.spendableZatoshis, 500000);
       expect(fromStores.spendableZatoshis, 500000);
       expect(fromStores.migratableZatoshis, 200000);
-      expect(fromStores.unusableZatoshis, 0);
-      expect(fromStores.isFullyUsable, isTrue);
     });
 
     test('untrackable value is named, not folded away', () {

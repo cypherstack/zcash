@@ -1,4 +1,5 @@
-//! Synthetic authenticated transaction observations. No transport or real keys.
+//! Moves of transparent coins through the exported function, on made-up
+//! blocks. No transport or real keys.
 #![cfg(feature = "ironwood-tx-build")]
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -6,215 +7,120 @@ use prost::Message;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString};
-use zcash_client_backend::proto::compact_formats::CompactBlock;
+use zcash_client_backend::proto::compact_formats::{CompactBlock, CompactTx, CompactTxIn, TxOut};
 use zcash_ffi::wallet_db::access;
-use zcash_keys::keys::{transparent::IncomingViewingKey, UnifiedSpendingKey};
-use zcash_primitives::transaction::{Transaction, TransactionData, TxVersion};
+use zcash_keys::keys::{
+    transparent::IncomingViewingKey, UnifiedFullViewingKey, UnifiedSpendingKey,
+};
+use zcash_primitives::transaction::Transaction;
 use zcash_protocol::{
-    consensus::{BlockHeight, BranchId, MainNetwork},
-    value::Zatoshis,
+    consensus::{BranchId, MainNetwork},
+    TxId,
 };
 use zcash_transparent::{
     address::{Script, TransparentAddress},
-    bundle::{Authorized, Bundle, OutPoint, TxIn, TxOut},
+    bundle::OutPoint,
 };
 
-fn transaction(prevout: OutPoint, recipient: TransparentAddress, amounts: [u64; 2]) -> Transaction {
-    transaction_to(prevout, [recipient; 2], amounts)
-}
-
-fn transaction_to(
-    prevout: OutPoint,
-    recipients: [TransparentAddress; 2],
-    amounts: [u64; 2],
-) -> Transaction {
-    let bundle = Bundle::from_legacy_parts(
-        vec![TxIn::from_parts(prevout, Script::default(), u32::MAX)],
-        amounts
-            .into_iter()
-            .zip(recipients)
-            .map(|(v, recipient)| {
-                TxOut::new(Zatoshis::const_from_u64(v), recipient.script().into())
-            })
-            .collect(),
-        Authorized,
-    );
-    TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(
-        TxVersion::V5,
-        BranchId::Nu6_3,
-        0,
-        BlockHeight::from_u32(3_428_180),
-        Some(bundle),
-        None,
-        None,
-        None,
-    )
-    .unwrap()
-    .freeze()
-    .unwrap()
-}
-
-fn wire(tx: &Transaction) -> String {
-    let mut bytes = vec![];
-    tx.write(&mut bytes).unwrap();
-    hex::encode(bytes)
-}
-
-fn observation(height: u32, tx: &Transaction) -> Value {
-    let tag = u8::try_from(height - 3_428_142).unwrap();
-    json!({"height":height,"hex":wire(tx),"txid":tx.txid().to_string(),"block_hash":hex::encode([tag;32])})
-}
-
 const KEY: [u8; 32] = [12; 32];
+/// The block before the birthday.
+const PRIOR: u32 = 3_428_142;
+const STRANGER: TransparentAddress = TransparentAddress::PublicKeyHash([10; 20]);
 
-fn scan(handle: &Value, prior: &Value, fork: u8) {
-    let blocks: Vec<String> = (1..=5)
-        .map(|n: u8| {
+fn viewing() -> UnifiedFullViewingKey {
+    UnifiedSpendingKey::from_seed(&MainNetwork, &[42; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key()
+}
+
+fn own() -> TransparentAddress {
+    let key = viewing().p2pkh().unwrap().derive_external_ivk().unwrap();
+    key.default_address().0
+}
+
+fn transaction(tag: u8, spent: OutPoint, to: TransparentAddress, amounts: &[u64]) -> CompactTx {
+    let output = |value: &u64| TxOut {
+        value: *value,
+        script_pub_key: Script::from(to.script()).0 .0,
+    };
+    CompactTx {
+        index: 1,
+        txid: vec![tag; 32],
+        vin: vec![CompactTxIn {
+            prevout_txid: spent.hash().to_vec(),
+            prevout_index: spent.n(),
+        }],
+        vout: amounts.iter().map(output).collect(),
+        ..Default::default()
+    }
+}
+
+/// Scans the blocks `start` to `end`, counted from the birthday's as 1, of
+/// the chain `fork`. The first of them holds `transactions`.
+fn scan(handle: &Value, fork: u8, (start, end): (u8, u8), transactions: &[CompactTx]) {
+    let hash = |n: u8| if n == 0 { [0; 32] } else { [n + fork; 32] };
+    let blocks: Vec<String> = (start..=end)
+        .map(|n| {
+            let mut vtx = vec![CompactTx {
+                txid: vec![100 + n + fork; 32],
+                ..Default::default()
+            }];
+            if n == start {
+                vtx.extend_from_slice(transactions);
+            }
             STANDARD.encode(
                 CompactBlock {
-                    height: 3_428_142 + u64::from(n),
-                    hash: vec![n + fork; 32],
-                    prev_hash: vec![if n == 1 { 0 } else { n - 1 + fork }; 32],
+                    height: (PRIOR + u32::from(n)).into(),
+                    hash: hash(n).to_vec(),
+                    prev_hash: hash(n - 1).to_vec(),
                     chain_metadata: Some(Default::default()),
+                    vtx,
                     ..Default::default()
                 }
                 .encode_to_vec(),
             )
         })
         .collect();
-    access(
-        &json!({"op":"scan","handle":handle,"prior":prior,"blocks":blocks}),
-        &KEY,
-    )
-    .unwrap();
+    let prior = json!({"height":PRIOR + u32::from(start) - 1,"hash":hex::encode(hash(start - 1))});
+    let req = json!({"op":"scan","handle":handle,"prior":prior,"blocks":blocks});
+    let end = PRIOR + u32::from(end);
+    assert_eq!(access(&req, &KEY).unwrap()["scanned"], end);
 }
 
-fn fixture(dir: &tempfile::TempDir) -> (Value, Transaction, Transaction, Value) {
-    let key = KEY;
-    let viewing = UnifiedSpendingKey::from_seed(&MainNetwork, &[42; 32], zip32::AccountId::ZERO)
-        .unwrap()
-        .to_unified_full_viewing_key();
-    let recipient = viewing
-        .p2pkh()
-        .unwrap()
-        .derive_external_ivk()
-        .unwrap()
-        .default_address()
-        .0;
-    let ufvk = viewing.encode(&MainNetwork).unwrap();
+/// A wallet that scanned five blocks, the first with `transactions`.
+fn fixture(dir: &tempfile::TempDir, transactions: &[CompactTx]) -> Value {
+    let ufvk = viewing().encode(&MainNetwork).unwrap();
     let fingerprint = hex::encode(Sha256::digest(format!(
         "zcash-account-fingerprint-v1\0mainnet\0{}\0{ufvk}",
         0
     )));
-    let prior = json!({"height":3_428_142,"hash":"00".repeat(32)});
     let req = json!({"op":"create","path":dir.path().join("wallet.db"),"wallet":"fixture","network":"main","fingerprint":fingerprint});
-    let handle = access(&req, &key).unwrap()["handle"].clone();
-    access(
-        &json!({"op":"initialize","handle":handle,"ufvk":ufvk,"birthday":prior}),
-        &key,
-    )
-    .unwrap();
-    scan(&handle, &prior, 0);
-    let income = transaction(OutPoint::new([17; 32], 1), recipient, [50_000, 75_000]);
-    let spend = transaction(
-        OutPoint::new(*income.txid().as_ref(), 0),
-        TransparentAddress::PublicKeyHash([10; 20]),
-        [20_000, 20_000],
-    );
-    (handle, income, spend, prior)
-}
-
-#[test]
-fn transparent_history_spends_only_the_observed_outpoint_at_a_shared_address() {
-    let dir = tempfile::tempdir().unwrap();
-    let key = KEY;
-    let (handle, income, spend, _) = fixture(&dir);
-    let first = observation(3_428_143, &income);
-    let second = observation(3_428_144, &spend);
-    let mut write = json!({"op":"write","kind":"projection","handle":handle,"revision":0,
-        "value":{"cursor":{"next_height":3_428_148}},
-        "transparent_transactions":[first,{"height":3_428_144,"hex":"00"}]});
-    assert!(
-        access(&write, &key).is_err(),
-        "bad history advanced the checkpoint"
-    );
-    let balances = json!({"op":"balances","handle":handle});
-    assert_eq!(access(&balances, &key).unwrap()["transparent"]["total"], 0);
-    write["transparent_transactions"] = json!([first]);
-    access(&write, &key).unwrap();
-    assert_eq!(
-        access(&balances, &key).unwrap()["transparent"]["total"],
-        125_000
-    );
-    write["transparent_transactions"] = json!([second]);
-    write["revision"] = json!(1);
-    access(&write, &key).unwrap();
-    assert_eq!(
-        access(&balances, &key).unwrap()["transparent"]["total"],
-        75_000
-    );
-    access(&json!({"op":"close","handle":handle}), &key).unwrap();
-}
-
-#[test]
-fn transparent_history_recognizes_internal_index_fifteen_without_external_activity() {
-    verify_gap(true, false);
-}
-
-#[test]
-fn transparent_history_extends_each_gap_for_combined_and_reverse_order_deposits() {
-    for internal in [false, true] {
-        verify_gap(internal, true);
-    }
-}
-
-fn verify_gap(internal: bool, extend: bool) {
-    use zcash_keys::keys::transparent::NonHardenedChildIndex;
-    let dir = tempfile::tempdir().unwrap();
-    let (handle, _, _, _) = fixture(&dir);
-    let viewing = UnifiedSpendingKey::from_seed(&MainNetwork, &[42; 32], zip32::AccountId::ZERO)
-        .unwrap()
-        .to_unified_full_viewing_key();
-    let key = viewing.p2pkh().unwrap();
-    let at = |index| {
-        let child = NonHardenedChildIndex::from_index(index).unwrap();
-        if internal {
-            key.derive_internal_ivk().unwrap().derive_address(child)
-        } else {
-            key.derive_external_ivk().unwrap().derive_address(child)
-        }
-        .unwrap()
-    };
-    let first = transaction_to(
-        OutPoint::new([22; 32], 0),
-        [at(15), at(if extend { 35 } else { 15 })],
-        [50_000, 75_000],
-    );
-    let later = transaction(OutPoint::new([23; 32], 0), at(55), [50_000, 75_000]);
-    let mut history = vec![observation(3_428_143, &first)];
-    if extend {
-        history.insert(0, observation(3_428_144, &later));
-    }
-    let req = json!({"op":"write","kind":"projection","handle":handle,"revision":0,
-        "value":{"cursor":{"next_height":3_428_148}},
-        "transparent_transactions":history});
+    let handle = access(&req, &KEY).unwrap()["handle"].clone();
+    let birthday = json!({"height":PRIOR,"hash":"00".repeat(32)});
+    let req = json!({"op":"initialize","handle":handle,"ufvk":ufvk,"birthday":birthday});
     access(&req, &KEY).unwrap();
-    let balance = access(&json!({"op":"balances","handle":handle}), &KEY).unwrap();
-    assert_eq!(
-        balance["transparent"]["total"],
-        if extend { 250_000 } else { 125_000 }
-    );
-    let funding = if extend { later } else { first };
-    let handed = delivery(&shield(&handle, &funding));
-    assert_eq!(handed["status"], "ok");
-    access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+    scan(&handle, 0, (1, 5), transactions);
+    handle
 }
 
-fn shield(handle: &Value, income: &Transaction) -> Value {
-    let selected = format!("{}:0", income.txid());
-    let mut prepare = json!({"op":"delivery","action":"preview","handle":handle,"tip":3_428_147,"expiry":3_428_188,"source":"transparent","outpoints":[selected],"excluded":[selected],"payments":[],"send_all":false});
-    assert_ne!(delivery(&prepare)["status"], "ok");
-    prepare["excluded"] = json!([]);
+fn income() -> CompactTx {
+    let spent = OutPoint::new([17; 32], 1);
+    transaction(33, spent, own(), &[50_000, 75_000])
+}
+
+fn outpoint(tx: &CompactTx, index: u32) -> OutPoint {
+    OutPoint::new(tx.txid[..].try_into().unwrap(), index)
+}
+
+fn name(coin: OutPoint) -> String {
+    format!("{}:{}", TxId::from_bytes(*coin.hash()), coin.n())
+}
+
+/// Prepares a move of the first coin of [`income`]. Returns the request that
+/// hands it over.
+fn shield(handle: &Value) -> Value {
+    let selected = name(outpoint(&income(), 0));
+    let mut prepare = json!({"op":"delivery","action":"preview","handle":handle,"tip":PRIOR + 5,"expiry":PRIOR + 46,"source":"transparent","outpoints":[selected],"payments":[],"send_all":false});
     let quote = delivery(&prepare);
     assert_eq!(quote["status"], "ok");
     assert_eq!(quote["input"], 50_000);
@@ -239,28 +145,42 @@ fn delivery(req: &Value) -> Value {
     }
 }
 
+fn status_of(handle: &Value, index: u32) -> Value {
+    let view = access(&json!({"op":"view","handle":handle}), &KEY).unwrap();
+    let coins = view["outputs"].as_array().unwrap();
+    let mut found = coins.iter().filter(|c| c["output_index"] == index);
+    found.next().unwrap()["status"].clone()
+}
+
 #[test]
 fn local_refusal_survives_concurrent_refresh() {
     let dir = tempfile::tempdir().unwrap();
-    let (handle, income, _, _) = fixture(&dir);
-    let mut refresh = json!({"op":"write","kind":"projection","handle":handle,"revision":0,
-        "value":{"cursor":{"next_height":3_428_148}},
-        "transparent_transactions":[observation(3_428_143, &income)]});
-    access(&refresh, &KEY).unwrap();
-    let mut request = shield(&handle, &income);
+    let handle = fixture(&dir, &[income()]);
+    let mut request = shield(&handle);
     let txid = request["txid"].clone();
+    assert_eq!(status_of(&handle, 0), "spendable");
     let reply = delivery(&request);
     assert_eq!(reply["status"], "ok");
-    // The application keeps its own record of a move of transparent coins.
-    let sends = access(&json!({"op":"sends","handle":handle}), &KEY).unwrap();
-    assert_eq!(sends, json!({"sends":[]}));
-    refresh["revision"] = json!(1);
-    refresh["transparent_transactions"] = json!([]);
+    assert_eq!(status_of(&handle, 0), "held");
+    assert_eq!(status_of(&handle, 1), "spendable");
+    let sends = || access(&json!({"op":"sends","handle":handle}), &KEY).unwrap()["sends"].clone();
+    assert_eq!(
+        sends(),
+        json!([{
+            "txid":txid,"accepted":false,"source":"transparent","fee":15_000,
+            "expiry":PRIOR + 46,"created":PRIOR + 5,"nullifiers":[],
+            "outpoints":[name(outpoint(&income(), 0))],
+            "payments":[{"address":null,"pool":"ironwood","amount":35_000,"memo":null,"own":true}],
+        }])
+    );
+    let refresh = json!({"op":"write","handle":handle,"revision":0,"value":{}});
     let raced = access(&refresh, &KEY);
     let refused = delivery(&json!({"op":"delivery","action":"refused","handle":handle,
         "txid":txid,"attempt":reply["attempt"]}));
     assert_eq!(refused["status"], "ok");
     assert!(raced.is_err());
+    assert_eq!(status_of(&handle, 0), "spendable");
+    assert_eq!(sends(), json!([]));
     access(&refresh, &KEY).unwrap();
     request["retry"] = json!(true);
     assert!(delivery(&request).get("hex").is_none());
@@ -279,12 +199,8 @@ fn retry_rejects_rewound_funding() {
 
 fn retry_on_changed_fork(rewind: bool) {
     let dir = tempfile::tempdir().unwrap();
-    let (handle, income, _, prior) = fixture(&dir);
-    let mut write = json!({"op":"write","kind":"projection","handle":handle,"revision":0,
-        "value":{"cursor":{"next_height":3_428_148}},
-        "transparent_transactions":[observation(3_428_143, &income)]});
-    access(&write, &KEY).unwrap();
-    let mut begin = shield(&handle, &income);
+    let handle = fixture(&dir, &[income()]);
+    let mut begin = shield(&handle);
     let txid = begin["txid"].clone();
     let mut first = None;
     for retry in [false, true] {
@@ -299,7 +215,7 @@ fn retry_on_changed_fork(rewind: bool) {
             let tx = Transaction::read(bytes.as_slice(), BranchId::Nu6_3).unwrap();
             let inputs = tx.transparent_bundle().unwrap().vin();
             assert_eq!(inputs.len(), 1);
-            assert!(inputs[0].prevout() == &OutPoint::new(*income.txid().as_ref(), 0));
+            assert!(inputs[0].prevout() == &outpoint(&income(), 0));
             first = Some(reply["hex"].clone());
         }
         assert_eq!(
@@ -309,22 +225,12 @@ fn retry_on_changed_fork(rewind: bool) {
         );
     }
     if rewind {
-        access(
-            &json!({"op":"rewind","height":null,"handle":handle,"revision":1,"value":null}),
-            &KEY,
-        )
-        .unwrap();
-        // Scan a replacement fork to exactly the same height, omitting the income.
-        scan(&handle, &prior, 7);
+        access(&json!({"op":"rewind","height":null,"handle":handle}), &KEY).unwrap();
+        // A replacement fork of exactly the same height, without the income.
+        scan(&handle, 7, (1, 5), &[]);
     } else {
-        let other = transaction(
-            OutPoint::new(*income.txid().as_ref(), 0),
-            TransparentAddress::PublicKeyHash([11; 20]),
-            [10_000, 30_000],
-        );
-        write["revision"] = json!(1);
-        write["transparent_transactions"] = json!([observation(3_428_144, &other)]);
-        access(&write, &KEY).unwrap();
+        let other = transaction(34, outpoint(&income(), 0), STRANGER, &[40_000]);
+        scan(&handle, 0, (6, 6), &[other]);
     }
     let refused = delivery(&begin);
     assert_eq!(refused["category"], "wallet_unavailable");
@@ -339,28 +245,21 @@ fn retry_on_changed_fork(rewind: bool) {
 #[test]
 fn exact_transparent_selection_accepts_fifty_coins_and_rejects_fifty_one() {
     let dir = tempfile::tempdir().unwrap();
-    let (handle, income, _, _) = fixture(&dir);
-    let recipient = income.transparent_bundle().unwrap().vout()[0]
-        .recipient_address()
-        .unwrap();
-    let mut history = vec![];
-    let mut coins = vec![];
-    for i in 0..26 {
-        let coin = transaction(OutPoint::new([38; 32], i), recipient, [50_000, 50_000]);
-        history.push(observation(3_428_143, &coin));
-        for index in [0, 1] {
-            coins.push(format!("{}:{index}", coin.txid()));
-        }
-    }
-    access(
-        &json!({"op":"write","kind":"projection","handle":handle,"revision":0,
-        "value":{"cursor":{"next_height":3_428_148}},
-        "transparent_transactions":history}),
-        &KEY,
-    )
-    .unwrap();
+    let deposits: Vec<_> = (0..26)
+        .map(|i| {
+            let spent = OutPoint::new([38; 32], i.into());
+            let mut deposit = transaction(40 + i, spent, own(), &[50_000, 50_000]);
+            deposit.index = 1 + u64::from(i);
+            deposit
+        })
+        .collect();
+    let handle = fixture(&dir, &deposits);
+    let coins: Vec<_> = deposits
+        .iter()
+        .flat_map(|tx| [0, 1].map(|index| name(outpoint(tx, index))))
+        .collect();
     let mut req = json!({"op":"delivery","action":"preview","handle":handle,
-        "tip":3_428_147,"expiry":3_428_188,"source":"transparent","outpoints":&coins[..51],"payments":[],"send_all":false});
+        "tip":PRIOR + 5,"expiry":PRIOR + 46,"source":"transparent","outpoints":&coins[..51],"payments":[],"send_all":false});
     assert_ne!(delivery(&req)["status"], "ok");
     req["outpoints"] = json!(&coins[..50]);
     let quote = delivery(&req);

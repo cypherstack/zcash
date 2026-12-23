@@ -38,10 +38,25 @@ class LightwalletdClientException implements Exception {
   }
 }
 
+/// Whether [info] is of a server that a wallet can sync with.
+///
+/// [LightwalletdClient.getBlockRangeByHeight] takes version 0.5.0 of the
+/// lightwallet protocol. A server of an older one leaves the transparent data
+/// out of its blocks and does not say so. lightwalletd names the version since
+/// its release 0.5.4, and Zaino does too.
+bool servesWalletBlocks(LightdInfo info) {
+  final version = RegExp(
+    r'^v?(\d+)\.(\d+)\.',
+  ).firstMatch(info.lightwalletProtocolVersion);
+  return version != null &&
+      (int.parse(version[1]!) > 0 || int.parse(version[2]!) >= 5);
+}
+
 class LightwalletdClient {
   final Future<void> Function()? _shutdown;
   final CompactTxStreamerClient _stub;
   final Duration rpcTimeout;
+  var _servesWalletBlocks = false;
 
   LightwalletdClient._({
     Future<void> Function()? shutdown,
@@ -105,9 +120,8 @@ class LightwalletdClient {
   Future<BlockID> getLatestBlock() =>
       _stub.getLatestBlock(ChainSpec(), options: _callOptions);
 
-  Future<CompactBlock> getBlock(BlockID id) =>
-      _stub.getBlock(id, options: _callOptions);
-
+  /// The blocks of [range]. One with pool types takes a server that
+  /// [servesWalletBlocks].
   Stream<CompactBlock> getBlockRange(BlockRange range) {
     final rangeLabel = _validateHeightRange(range, method: 'GetBlockRange');
     return _getBlockRange(range, rangeLabel);
@@ -117,8 +131,16 @@ class LightwalletdClient {
     BlockRange range,
     String rangeLabel,
   ) async* {
-    if (range.poolTypes.isNotEmpty) {
-      await _assertPoolTypesSupported(rangeLabel);
+    if (range.poolTypes.isNotEmpty && !_servesWalletBlocks) {
+      _servesWalletBlocks = servesWalletBlocks(await getInfo());
+      if (!_servesWalletBlocks) {
+        throw LightwalletdClientException(
+          'the server does not support version 0.5.0 of the lightwallet '
+          'protocol, and may leave out a pool that it is asked for',
+          method: 'GetBlockRange',
+          range: rangeLabel,
+        );
+      }
     }
     try {
       // A range is as long as its blocks are big, so the deadline is on the
@@ -140,32 +162,42 @@ class LightwalletdClient {
     }
   }
 
-  Stream<CompactBlock> getBlockRangeByHeight(
-    int start,
-    int end, {
-    Iterable<PoolType> poolTypes = const [],
-  }) => getBlockRange(
-    BlockRange()
+  /// The blocks from [start] through [end] with what the wallet database scans
+  /// of them: the notes of every shielded pool, and the transparent coins,
+  /// which a server leaves out unless it is asked for them. The wallet finds
+  /// its coins there and never has to name its addresses to the server.
+  ///
+  /// Fails when the server is too old for that (see [servesWalletBlocks]), and
+  /// at the first block that is incomplete or not the next one of the range.
+  Stream<CompactBlock> getBlockRangeByHeight(int start, int end) async* {
+    final range = BlockRange()
       ..start = (BlockID()..height = Int64(start))
       ..end = (BlockID()..height = Int64(end))
-      ..poolTypes.addAll(poolTypes),
-  );
-
-  Future<void> _assertPoolTypesSupported(String rangeLabel) async {
-    final version = (await getInfo()).lightwalletProtocolVersion;
-    final match = RegExp(
-      r'^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$',
-    ).firstMatch(version);
-    final supported =
-        match != null &&
-        (int.parse(match.group(1)!) > 0 || int.parse(match.group(2)!) >= 4);
-    if (!supported) {
-      throw LightwalletdClientException(
-        'server does not advertise lightwallet protocol v0.4.0 or newer; '
-        'non-default compact-block pool requests are unsafe',
-        method: 'GetBlockRange',
-        range: rangeLabel,
-      );
+      ..poolTypes.addAll([
+        PoolType.TRANSPARENT,
+        PoolType.SAPLING,
+        PoolType.ORCHARD,
+        PoolType.IRONWOOD,
+      ]);
+    Never refuse(String message) => throw LightwalletdClientException(
+      message,
+      method: 'GetBlockRange',
+      range: _rangeLabel(range),
+    );
+    var next = start;
+    await for (final block in getBlockRange(range)) {
+      if (block.height != Int64(next) || next > end) {
+        refuse('the server sent block ${block.height} out of turn');
+      }
+      next++;
+      // Every block has a coinbase transaction, which pays into some pool.
+      if (block.vtx.every((tx) => tx.index != Int64.ZERO)) {
+        refuse(
+          'the server left the coinbase transaction out of block '
+          '${block.height}, so other transparent transactions may be missing',
+        );
+      }
+      yield block;
     }
   }
 
@@ -182,76 +214,7 @@ class LightwalletdClient {
     return _stub.sendTransaction(raw);
   }
 
-  Stream<RawTransaction> getTaddressTxids(
-    TransparentAddressBlockFilter filter,
-  ) => _stub.getTaddressTransactions(filter);
-
-  Future<Balance> getTaddressBalance(List<String> addresses) {
-    final req = AddressList()..addresses.addAll(addresses);
-    return _stub.getTaddressBalance(req);
-  }
-
-  Stream<GetAddressUtxosReply> getTaddressUtxos(GetAddressUtxosArg arg) =>
-      _stub.getAddressUtxosStream(arg, options: _callOptions);
-
-  Future<List<GetAddressUtxosReply>> getAddressUtxos(
-    List<String> addresses, {
-    int startHeight = 0,
-    int maxEntries = 0,
-  }) {
-    if (addresses.isEmpty || addresses.any((address) => address.isEmpty)) {
-      throw ArgumentError.value(
-        addresses,
-        'addresses',
-        'must contain at least one non-empty transparent address',
-      );
-    }
-    if (startHeight < 0 || maxEntries < 0) {
-      throw ArgumentError('startHeight and maxEntries must be non-negative');
-    }
-    final request = GetAddressUtxosArg()
-      ..addresses.addAll(addresses)
-      ..startHeight = Int64(startHeight)
-      ..maxEntries = maxEntries;
-    return _stub.getAddressUtxosStream(request, options: _callOptions).toList();
-  }
-
-  Stream<CompactTx> getMempoolTx(GetMempoolTxRequest request) =>
-      _stub.getMempoolTx(request);
-
   Future<TreeState> getTreeState(BlockID id) => _stub.getTreeState(id);
-
-  Future<TreeState> getLatestTreeState() => _stub.getLatestTreeState(Empty());
-
-  Stream<SubtreeRoot> getSubtreeRoots(GetSubtreeRootsArg arg) =>
-      _stub.getSubtreeRoots(arg);
-
-  /// Every complete subtree of the note commitment tree of [pool]
-  /// (`sapling`, `orchard` or `ironwood`), from the first.
-  Future<List<ZcashSubtreeRoot>> getCompleteSubtreeRoots(String pool) async {
-    final protocol = switch (pool) {
-      'sapling' => ShieldedProtocol.sapling,
-      'orchard' => ShieldedProtocol.orchard,
-      'ironwood' => ShieldedProtocol.ironwood,
-      _ => throw ArgumentError.value(
-        pool,
-        'pool',
-        'must be "sapling", "orchard", or "ironwood"',
-      ),
-    };
-    return [
-      await for (final root in getSubtreeRoots(
-        GetSubtreeRootsArg(startIndex: 0, shieldedProtocol: protocol),
-      ))
-        ZcashSubtreeRoot(
-          rootHex: [
-            for (final byte in root.rootHash)
-              byte.toRadixString(16).padLeft(2, '0'),
-          ].join(),
-          completingHeight: root.completingBlockHeight.toInt(),
-        ),
-    ];
-  }
 
   Future<void> close() async => _shutdown?.call();
 }
@@ -293,16 +256,4 @@ String _rangeLabel(BlockRange range) {
 
   return '${idLabel(range.start, range.hasStart())}..'
       '${idLabel(range.end, range.hasEnd())}';
-}
-
-/// The root of a complete subtree of 2^16 leaves of a note commitment tree,
-/// and the height of the block whose commitments completed it.
-class ZcashSubtreeRoot {
-  const ZcashSubtreeRoot({
-    required this.rootHex,
-    required this.completingHeight,
-  });
-
-  final String rootHex;
-  final int completingHeight;
 }

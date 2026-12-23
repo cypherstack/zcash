@@ -4,7 +4,6 @@ import 'note_store.dart';
 import 'spend.dart';
 import 'transaction_history.dart';
 import 'transparent_coins.dart';
-import 'transparent_state.dart';
 
 class ZcashWalletSyncState {
   ZcashWalletSyncState({
@@ -16,13 +15,8 @@ class ZcashWalletSyncState {
     required this.orchard,
     required this.ironwood,
     this.minedHistory,
-    ZcashTransparentState? transparent,
-  }) : transparent =
-           transparent ??
-           ZcashTransparentState.empty(
-             network: network,
-             accountFingerprint: accountFingerprint,
-           ) {
+    this.transparent = const [],
+  }) {
     _checkPositions();
   }
 
@@ -31,7 +25,6 @@ class ZcashWalletSyncState {
     String? priorBlockHash,
     required ZcashAddressNetwork network,
     required String accountFingerprint,
-    ZcashTransparentState? transparent,
   }) => ZcashWalletSyncState(
     nextHeight: nextHeight,
     priorBlockHash: priorBlockHash,
@@ -40,7 +33,6 @@ class ZcashWalletSyncState {
     sapling: SaplingNoteStore(),
     orchard: OrchardNoteStore(),
     ironwood: IronwoodNoteStore(),
-    transparent: transparent,
   );
 
   final ZcashAddressNetwork network;
@@ -51,7 +43,7 @@ class ZcashWalletSyncState {
   final SaplingNoteStore sapling;
   final OrchardNoteStore orchard;
   final IronwoodNoteStore ironwood;
-  final ZcashTransparentState transparent;
+  final List<ZcashTransparentCoin> transparent;
 
   /// The block after the last one the wallet database has scanned.
   final int nextHeight;
@@ -60,13 +52,12 @@ class ZcashWalletSyncState {
   /// protocol. Null before the database knows the wallet's birthday.
   final String? priorBlockHash;
 
-  ZcashAccountBalance balance({TransparentCoinSet? transparent}) =>
-      ZcashAccountBalance.fromStores(
-        sapling: sapling,
-        orchard: orchard,
-        ironwood: ironwood,
-        transparent: transparent ?? this.transparent.coinSet,
-      );
+  ZcashAccountBalance balance() => ZcashAccountBalance.fromStores(
+    sapling: sapling,
+    orchard: orchard,
+    ironwood: ironwood,
+    transparent: transparent,
+  );
 
   ZcashTransactionHistory history() =>
       minedHistory ??
@@ -74,7 +65,6 @@ class ZcashWalletSyncState {
         sapling: sapling,
         orchard: orchard,
         ironwood: ironwood,
-        transparent: transparent,
       );
 
   void _checkPositions() {
@@ -137,18 +127,6 @@ class ZcashWalletSyncState {
       if (held == null || held == accountFingerprint) continue;
       throw ZcashModelException(
         'the ${entry.key} store has been accumulating a different account than '
-        'this wallet names',
-      );
-    }
-    if (transparent.network != network) {
-      throw ZcashModelException(
-        'the transparent state belongs to ${transparent.network.name}, not '
-        'this wallet\'s ${network.name} network',
-      );
-    }
-    if (transparent.accountFingerprint != accountFingerprint) {
-      throw const ZcashModelException(
-        'the transparent state has been accumulating a different account than '
         'this wallet names',
       );
     }

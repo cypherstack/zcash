@@ -326,10 +326,12 @@ class ZebraHarness {
 
   bool meetsMinVersion(String min) => _cmpVersion(zebraVersion, min) >= 0;
 
-  Future<List<String>> mineBlocks(int count) async {
+  /// With [replacing], the first block has a later time than its template, so
+  /// that it is not the invalidated block of the same height again.
+  Future<List<String>> mineBlocks(int count, {bool replacing = false}) async {
     final hashes = <String>[];
     for (var i = 0; i < count; i++) {
-      hashes.add(await _mineOne());
+      hashes.add(await _mineOne(later: replacing && i == 0 ? 1 : 0));
     }
     return hashes;
   }
@@ -382,7 +384,7 @@ class ZebraHarness {
     return hash;
   }
 
-  Future<String> _mineOne() async {
+  Future<String> _mineOne({int later = 0}) async {
     final tpl = await client.getBlockTemplate();
     final coinbase = tpl.coinbaseTxn;
     if (coinbase == null) {
@@ -396,7 +398,7 @@ class ZebraHarness {
       throw StateError('block template missing blockcommitmentshash');
     }
 
-    final time = tpl.curTime ?? tpl.minTime;
+    final time = (tpl.curTime ?? tpl.minTime) + later;
     final bitsInt = int.parse(tpl.bits, radix: 16);
 
     Uint8List merkleRoot;

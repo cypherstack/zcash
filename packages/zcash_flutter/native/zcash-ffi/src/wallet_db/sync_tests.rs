@@ -72,6 +72,21 @@ impl Chain {
         }
     }
 
+    /// Lets the payment at `height` pay an external transparent address too.
+    fn pay_transparent(&mut self, height: u32, index: u32) {
+        use zcash_client_backend::proto::compact_formats::TxOut;
+        use zcash_keys::keys::transparent::{IncomingViewingKey, NonHardenedChildIndex};
+        let key = viewing().p2pkh().unwrap().derive_external_ivk().unwrap();
+        let index = NonHardenedChildIndex::from_index(index).unwrap();
+        let script = key.derive_address(index).unwrap().script();
+        self.blocks[(height - BIRTHDAY) as usize].vtx[1]
+            .vout
+            .push(TxOut {
+                value: NOTE,
+                script_pub_key: zcash_transparent::address::Script::from(script).0 .0,
+            });
+    }
+
     /// Another chain that shares the blocks through `height` with this one.
     fn fork(&self, height: u32, blocks: u32) -> Self {
         let mut fork = self.clone();
@@ -402,6 +417,26 @@ fn a_replaced_birthday_block_takes_the_new_tree_state() {
     wallet.assert_synced(&other);
 }
 
+/// The later payment brings the address of the earlier one into view, so the
+/// scan goes over the batch of both again.
+#[test]
+fn a_batch_scanned_twice_keeps_its_notes() {
+    let mut chain = Chain::new(0, 70);
+    chain.pay_transparent(BIRTHDAY + 35, 250);
+    chain.pay_transparent(BIRTHDAY + 45, 150);
+    let wallet = Fixture::new(&chain);
+    wallet.sync(&chain, 30, 9);
+    wallet.assert_synced(&chain);
+    let coins = wallet.call(json!({"op":"view"})).unwrap()["outputs"].take();
+    let heights: Vec<_> = coins
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["height"])
+        .collect();
+    assert_eq!(heights, [BIRTHDAY + 35, BIRTHDAY + 45]);
+}
+
 #[test]
 fn a_rescan_finds_the_same_wallet() {
     let chain = Chain::new(0, 130);
@@ -426,73 +461,4 @@ fn notes_wait_for_their_confirmations_between_batches() {
             (scanned * NOTE, scanned.saturating_sub(3) * NOTE)
         );
     }
-}
-
-/// The library of zcash_flutter 0.0.5 scanned blocks 0 to 39 of the chain into
-/// this file in two batches. The chain has 60.
-#[test]
-fn a_database_of_0_0_5_goes_on_where_it_stopped() {
-    let data: Value =
-        serde_json::from_str(include_str!("../../tests/fixtures/wallet_0_0_5.json")).unwrap();
-    let batch = |from: usize, to: usize| data["blocks"].as_array().unwrap()[from..to].to_vec();
-    let start = || {
-        let dir = tempfile::tempdir().unwrap();
-        let file = include_bytes!("../../tests/fixtures/wallet_0_0_5.db");
-        fs::write(dir.path().join("wallet.db"), file).unwrap();
-        let mut wallet = Fixture {
-            dir,
-            handle: json!(null),
-        };
-        wallet.connect("open");
-        wallet
-    };
-    let (last, tip) = (BIRTHDAY + 39, BIRTHDAY + 59);
-    let scan = |wallet: &Fixture, prior: u32, blocks| {
-        wallet
-            .call(json!({"op":"scan","prior":data["states"][prior.to_string()],"blocks":blocks}))
-            .unwrap()
-    };
-    let finished = |wallet: &Fixture| {
-        assert_eq!(wallet.balance(), (60 * NOTE, 57 * NOTE));
-        assert_eq!(wallet.next(tip, 100)["scanned"], tip);
-        assert_eq!(wallet.next(tip, 100).get("start"), None);
-    };
-
-    let mut wallet = start();
-    let document = wallet
-        .call(json!({"op":"read","kind":"projection"}))
-        .unwrap();
-    assert_eq!(document["revision"], 2);
-    assert_eq!(document["value"]["cursor"]["next_height"], last + 1);
-    let next = wallet.next(tip, 100);
-    assert_eq!(next["birthday"], BIRTHDAY);
-    assert_eq!(next["scanned"], last);
-    assert_eq!(
-        (&next["start"], &next["end"]),
-        (&json!(last + 1), &json!(tip))
-    );
-    assert_eq!(wallet.balance(), (40 * NOTE, 37 * NOTE));
-    let reply = scan(&wallet, last, batch(40, 60));
-    assert_eq!(reply["scanned"], tip);
-    wallet.reopen();
-    finished(&wallet);
-
-    // A reorg into what 0.0.5 scanned.
-    let wallet = start();
-    let shared = BIRTHDAY + 29;
-    wallet
-        .call(json!({"op":"rewind","height":shared,"prior":data["states"][shared.to_string()]}))
-        .unwrap();
-    assert_eq!(wallet.next(tip, 100)["start"], shared + 1);
-    scan(&wallet, shared, batch(30, 60));
-    finished(&wallet);
-
-    // A rescan.
-    let wallet = start();
-    wallet.call(json!({"op":"rewind","height":null})).unwrap();
-    assert_eq!(wallet.next(tip, 100)["start"], BIRTHDAY);
-    wallet
-        .call(json!({"op":"scan","blocks":batch(0, 60)}))
-        .unwrap();
-    finished(&wallet);
 }

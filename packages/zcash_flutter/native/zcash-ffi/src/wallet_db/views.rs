@@ -2,6 +2,11 @@
 //! send is a hold until mined. Treating its inputs as mined spends here
 //! would both drop that hold and charge the transaction twice.
 use super::*;
+use crate::prover_shims::BuildRng;
+use zcash_keys::address::{Address, UnifiedAddress};
+use zcash_primitives::transaction::fees::zip317::marginal_fee;
+use zcash_protocol::{consensus::COINBASE_MATURITY_BLOCKS, TxId};
+use zcash_transparent::bundle::OutPoint;
 
 // WalletRead does not enumerate unspent nullifiers and positions. Restrict
 // the query to the one account, canonical blocks and fields Stack displays
@@ -110,69 +115,92 @@ fn history(
     Ok(history)
 }
 
+/// The transparent outputs of mined transactions that no mined transaction
+/// spends, and the `status` of each for a transaction mined at `target`:
+/// - `spendable`.
+/// - `uneconomic`: it holds no more than the marginal fee of ZIP 317. Spending
+///   it costs what it holds, and doing so with other coins shows that they are
+///   of one wallet, which is what a dusting attack is for.
+/// - `immature`: a coinbase output with less than a hundred confirmations.
+/// - `held`: a transaction that is not mined and can still be spends it. That
+///   is a send of this wallet, or a transaction that a reorganization took out
+///   of the chain. For a coin at an ephemeral address it is also the second
+///   transaction of a payment to a TEX address, which another wallet with the
+///   same seed may have made. A scan does not see when a transaction expires:
+///   librustzcash then goes by the default, 40 blocks, or 120 since NU7.
 fn transparent(
     conn: &Connection,
     account: AccountUuid,
     params: WalletNetwork,
+    target: BlockHeight,
 ) -> ResultOf<Vec<Value>> {
     let mut query = conn.prepare(
-        "SELECT o.address, t.txid, o.output_index, o.script, o.value_zat, b.height,
-                b.hash, b.time, t.fee, t.tx_index
+        "SELECT o.address, t.txid, o.output_index, o.value_zat, b.height,
+                b.hash, b.time, t.tx_index
          FROM transparent_received_outputs o
          JOIN accounts a ON a.id=o.account_id
          JOIN transactions t ON t.id_tx=o.transaction_id
          JOIN blocks b ON b.height=t.mined_height
-         WHERE a.uuid=? AND o.coin_kind=0
-           AND NOT EXISTS (
+         WHERE a.uuid=? AND o.coin_kind=0 AND NOT EXISTS (
               SELECT 1 FROM transparent_received_output_spends s
               JOIN transactions st ON st.id_tx=s.transaction_id
               JOIN blocks sb ON sb.height=st.mined_height
               WHERE s.transparent_received_output_id=o.id)
          ORDER BY b.height, t.txid, o.output_index",
     )?;
-    let db = WalletDb::from_connection(
-        conn,
-        params,
-        SystemClock,
-        rand_core::UnwrapErr(rand::rngs::SysRng),
-    );
     let mut rows = query.query([account.expose_uuid()])?;
-    let mut outputs = vec![];
+    let mut coins = vec![];
+    let mut receivers = HashSet::new();
     while let Some(r) = rows.next()? {
-        let txid = r.get::<_, [u8; 32]>(1)?;
-        // Address-history data can arrive without a transaction index.
-        // The full authenticated transaction is required in that case.
-        let coinbase = match r.get::<_, Option<u32>>(9)? {
-            Some(index) => index == 0,
-            None => zcash_primitives::transaction::coinbase::is_coinbase(
-                &*db.get_transaction(zcash_protocol::TxId::from_bytes(txid))?
-                    .ok_or(Unavailable)?,
-            ),
-        };
-        outputs.push(json!({
-            "address":r.get::<_,String>(0)?,
-            "protocol_txid":hex::encode(txid),
-            "output_index":r.get::<_,u32>(2)?,
-            "script_hex":hex::encode(r.get::<_,Vec<u8>>(3)?),
-            "value_zatoshis":r.get::<_,u64>(4)?,
-            "mined_height":r.get::<_,u32>(5)?,
-            "block_hash":hex::encode(r.get::<_,[u8;32]>(6)?),
-            "block_time":r.get::<_,u32>(7)?,
-            "creation_fee_zatoshis":r.get::<_,Option<u64>>(8)?,
-            "is_coinbase":coinbase,
-            "spend_state":"unspent",
-        }));
+        let address = r.get::<_, String>(0)?;
+        let receiver = Address::decode(&params, &address).and_then(|a| a.to_transparent_address());
+        receivers.insert(receiver.ok_or(Unavailable)?.into());
+        let txid = r.get(1)?;
+        let outpoint = OutPoint::new(txid, r.get(2)?);
+        coins.push((
+            outpoint.clone(),
+            json!({
+                "address":address,
+                "txid":TxId::from_bytes(txid).to_string(),
+                "output_index":outpoint.n(),
+                "value":r.get::<_,u64>(3)?,
+                "height":r.get::<_,u32>(4)?,
+                "block_hash":hex::encode(r.get::<_,[u8;32]>(5)?),
+                "block_time":r.get::<_,u32>(6)?,
+                "is_coinbase":r.get::<_,Option<u32>>(7)? == Some(0),
+            }),
+        ));
     }
-    Ok(outputs)
+    let db = WalletDb::from_connection(conn, params, SystemClock, BuildRng::os());
+    let spendable = selection::spendable_coins(&db, receivers, target.into())?;
+    let marginal = marginal_fee(&params, target).into_u64();
+    Ok(coins
+        .into_iter()
+        .map(|(outpoint, mut coin)| {
+            let mined = coin["height"].as_u64().unwrap_or_default();
+            coin["status"] = json!(if spendable.contains(&outpoint) {
+                "spendable"
+            } else if coin["value"].as_u64() <= Some(marginal) {
+                "uneconomic"
+            } else if coin["is_coinbase"] == true
+                && u64::from(target) < mined + u64::from(COINBASE_MATURITY_BLOCKS)
+            {
+                "immature"
+            } else {
+                "held"
+            });
+            coin
+        })
+        .collect())
 }
 
-/// The payments and Sapling moves of the account that were handed over for
-/// broadcast, mined ones included, oldest first. The transaction, its notes
-/// and its recipients are librustzcash's; the delivery table adds that the
-/// wallet submitted it and whether a node took it. A refused first send has no
-/// transaction left. Steps of a migration and moves of transparent coins are
-/// not payments and are left out.
-fn sends(conn: &Connection, account: AccountUuid) -> ResultOf<Vec<Value>> {
+/// The payments and moves of the account that were handed over for broadcast,
+/// mined ones included, oldest first. The transaction, what it spends and its
+/// recipients are librustzcash's; the delivery table adds that the wallet
+/// submitted it and whether a node took it. A refused first send has no
+/// transaction left. Steps of a migration are not listed.
+fn sends(conn: &Connection, account: AccountUuid, params: WalletNetwork) -> ResultOf<Vec<Value>> {
+    let db = WalletDb::from_connection(conn, params, SystemClock, BuildRng::os());
     let mut query = conn.prepare(
         "SELECT t.id_tx, t.txid, d.status='accepted', t.fee, t.expiry_height,
                 COALESCE(t.target_height, 1)-1
@@ -180,7 +208,7 @@ fn sends(conn: &Connection, account: AccountUuid) -> ResultOf<Vec<Value>> {
          WHERE d.account=? AND d.migration IS NULL AND d.status<>'refused'
          ORDER BY t.id_tx",
     )?;
-    let spent = |pool: &str, id: i64| -> ResultOf<Vec<String>> {
+    let notes = |pool: &str, id: i64| -> ResultOf<Vec<String>> {
         let mut query = conn.prepare_cached(&format!(
             "SELECT n.nf FROM {pool}_received_note_spends s
              JOIN {pool}_received_notes n ON n.id=s.{pool}_received_note_id
@@ -189,6 +217,12 @@ fn sends(conn: &Connection, account: AccountUuid) -> ResultOf<Vec<Value>> {
         let rows = query.query_map([id], |r| Ok(hex::encode(r.get::<_, [u8; 32]>(0)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     };
+    let mut coins = conn.prepare(
+        "SELECT t.txid, o.output_index FROM transparent_received_output_spends s
+         JOIN transparent_received_outputs o ON o.id=s.transparent_received_output_id
+         JOIN transactions t ON t.id_tx=o.transaction_id
+         WHERE s.transaction_id=? ORDER BY o.id",
+    )?;
     // Outputs without a recipient address are the wallet's own: the change of
     // a payment, and all there is of a move.
     let mut paid = conn.prepare(
@@ -201,41 +235,75 @@ fn sends(conn: &Connection, account: AccountUuid) -> ResultOf<Vec<Value>> {
     while let Some(r) = rows.next()? {
         let id = r.get(0)?;
         let mut source = "ironwood";
-        let mut nullifiers = spent(source, id)?;
+        let mut nullifiers = notes(source, id)?;
         if nullifiers.is_empty() {
             source = "sapling";
-            nullifiers = spent(source, id)?;
+            nullifiers = notes(source, id)?;
         }
+        let outpoints = coins
+            .query_map([id], |r| {
+                let txid = TxId::from_bytes(r.get(0)?);
+                Ok(format!("{txid}:{}", r.get::<_, u32>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         if nullifiers.is_empty() {
-            continue;
+            source = "transparent";
         }
-        let mut outputs = paid.query((id, source == "sapling"))?;
+        let mut outputs = paid.query((id, source != "ironwood"))?;
         let mut payments = vec![];
         while let Some(o) = outputs.next()? {
-            let pool = match o.get(1)? {
-                0 => "transparent",
-                2 => "sapling",
-                3 => "orchard",
-                4 => "ironwood",
+            let address = o.get::<_, Option<String>>(0)?;
+            let to = address.as_ref().and_then(|a| Address::decode(&params, a));
+            let (pool, receiver) = match o.get(1)? {
+                0 => (
+                    "transparent",
+                    to.and_then(|a| a.to_transparent_address())
+                        .map(Address::from),
+                ),
+                2 => (
+                    "sapling",
+                    to.and_then(|a| a.to_sapling_address()).map(Address::from),
+                ),
+                pool @ (3 | 4) => (
+                    if pool == 3 { "orchard" } else { "ironwood" },
+                    to.and_then(|a| match a {
+                        Address::Unified(ua) => ua.orchard().copied(),
+                        _ => None,
+                    })
+                    .and_then(|a| UnifiedAddress::from_receivers(Some(a), None, None, None, None))
+                    .map(Address::from),
+                ),
+                _ => return Err(Unavailable),
+            };
+            // A Unified Address can have a receiver of this wallet next to
+            // one of someone else, so ask about the one that is paid.
+            let own = match (&address, receiver) {
+                (None, _) => true,
+                (_, Some(receiver)) => {
+                    let owner = db.find_account_for_address(&params, &receiver);
+                    owner.map_err(|_| Unavailable)? == Some(account)
+                }
                 _ => return Err(Unavailable),
             };
             // F6 alone is the absence of a memo (ZIP 302).
             let memo = o.get::<_, Option<Vec<u8>>>(3)?.filter(|m| m != &[0xf6]);
             payments.push(json!({
-                "address":o.get::<_,Option<String>>(0)?,
+                "address":address,
                 "pool":pool,
                 "amount":o.get::<_,u64>(2)?,
                 "memo":memo.map(hex::encode),
+                "own":own,
             }));
         }
         sends.push(json!({
-            "txid":zcash_protocol::TxId::from_bytes(r.get(1)?).to_string(),
+            "txid":TxId::from_bytes(r.get(1)?).to_string(),
             "accepted":r.get::<_,bool>(2)?,
             "fee":r.get::<_,u64>(3)?,
             "expiry":r.get::<_,u32>(4)?,
             "created":r.get::<_,u32>(5)?,
             "source":source,
             "nullifiers":nullifiers,
+            "outpoints":outpoints,
             "payments":payments,
         }));
     }
@@ -244,7 +312,10 @@ fn sends(conn: &Connection, account: AccountUuid) -> ResultOf<Vec<Value>> {
 
 impl Wallet {
     pub(super) fn sends(&self) -> ResultOf<Value> {
-        let sends = self.account.map(|id| sends(&self.conn, id)).transpose()?;
+        let sends = self
+            .account
+            .map(|id| sends(&self.conn, id, self.params))
+            .transpose()?;
         Ok(json!({"sends":sends.unwrap_or_default()}))
     }
 
@@ -252,23 +323,41 @@ impl Wallet {
     /// account's viewing key. Scanning compact blocks leaves the bytes of a
     /// received transaction unknown; a caller that fetched them passes them in
     /// `transaction`, and the wallet keeps them, so that they are fetched once.
+    ///
+    /// A node learns which transaction it is asked for. The key opens what is
+    /// sent to the wallet in a shielded pool, and what the wallet itself sent.
+    /// So the memos of a transaction that does no more than pay transparent
+    /// addresses of the wallet are known to be none.
     pub(super) fn memos(&mut self, req: &Value) -> ResultOf<Value> {
         use rusqlite::OptionalExtension;
         let account = self.account.ok_or(Unavailable)?;
-        let txid = zcash_protocol::TxId::from_hex(string(req, "txid")?).map_err(|_| Unavailable)?;
+        let txid = TxId::from_hex(string(req, "txid")?).map_err(|_| Unavailable)?;
         let height = req["height"]
             .as_u64()
             .and_then(|h| u32::try_from(h).ok())
             .ok_or(Unavailable)?;
-        let available = self
+        let found = self
             .conn
             .query_row(
-                "SELECT raw IS NOT NULL FROM v_transactions
-             WHERE txid=? AND mined_height=? AND account_uuid=?",
+                "SELECT v.raw IS NOT NULL, EXISTS (
+                     SELECT 1 FROM v_received_outputs o
+                     WHERE o.transaction_id=t.id_tx AND o.account_id=a.id AND o.pool<>0
+                 ) OR EXISTS (
+                     SELECT 1 FROM v_received_output_spends s
+                     WHERE s.transaction_id=t.id_tx AND s.account_id=a.id
+                 )
+                 FROM v_transactions v
+                 JOIN transactions t ON t.txid=v.txid
+                 JOIN accounts a ON a.uuid=v.account_uuid
+                 WHERE v.txid=? AND v.mined_height=? AND v.account_uuid=?",
                 (txid.as_ref(), height, account.expose_uuid()),
-                |r| r.get::<_, bool>(0),
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
             )
             .optional()?;
+        if let Some((_, false)) = found {
+            return Ok(json!({"mined":true,"known":true,"memos":[]}));
+        }
+        let available = found.map(|(available, _)| available);
         let height = BlockHeight::from(height);
         let tx = match (available, req.get("transaction")) {
             (Some(true), _) => self.db().get_transaction(txid)?,
@@ -309,10 +398,13 @@ impl Wallet {
             .collect::<Vec<_>>();
         Ok(json!({"mined":true,"known":true,"memos":memos}))
     }
-    pub(super) fn history_page(&self, req: &Value) -> ResultOf<Value> {
+
+    /// A page of the history. Its `hash` is that of the last scanned block when
+    /// the first page was read: pages from before and after a scan or a rewind
+    /// do not fit together.
+    pub(super) fn history_page(&mut self, req: &Value) -> ResultOf<Value> {
         let id = self.account.ok_or(Unavailable)?;
-        let revision = self.read("projection")?["revision"].take();
-        if req["revision"] != revision {
+        if string(req, "hash")? != self.info()?["hash"] {
             return Err(Unavailable);
         }
         let offset = req["offset"]
@@ -324,17 +416,17 @@ impl Wallet {
     }
 
     pub(super) fn view(&mut self) -> ResultOf<Value> {
-        let mut data = self.read("projection")?;
-        if let Some(id) = self.account {
-            data["outputs"] = json!(transparent(&self.conn, id, self.params)?);
-            data["inputs"] = inputs(&self.conn, id)?;
-            let mut info = self.info()?;
-            for field in ["birthday", "scanned", "hash"] {
-                data[field] = info[field].take();
-            }
-            if !data["scanned"].is_null() {
-                data["spendable_ironwood"] = self.balances()?["ironwood"]["spendable"].take();
-            }
+        let mut data = self.info()?;
+        let Some(id) = self.account else {
+            return Ok(data);
+        };
+        data["inputs"] = inputs(&self.conn, id)?;
+        data["outputs"] = json!([]);
+        data["spendable_ironwood"] = json!(0);
+        if !data["scanned"].is_null() {
+            let target = height(&data["scanned"])? + 1;
+            data["outputs"] = json!(transparent(&self.conn, id, self.params, target)?);
+            data["spendable_ironwood"] = self.balances()?["ironwood"]["spendable"].take();
         }
         Ok(data)
     }
@@ -448,52 +540,5 @@ mod tests {
         let after = history(sim.wallet().conn(), account, 2, 0).unwrap();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0]["received"], 410_000);
-    }
-    #[test]
-    fn a_mined_spend_removes_only_its_own_outpoint() {
-        use zcash_keys::keys::UnifiedAddressRequest;
-        use zcash_transparent::bundle::OutPoint;
-        let mut sim = TestBuilder::new()
-            .with_data_store_factory(TestDbFactory::file_backed())
-            .with_block_cache(BlockCache::new())
-            .with_account_from_sapling_activation(BlockHash([0; 32]))
-            .build();
-        let account = sim.test_account().unwrap().id();
-        let addr = *sim
-            .wallet()
-            .get_last_generated_address_matching(account, UnifiedAddressRequest::AllAvailableKeys)
-            .unwrap()
-            .unwrap()
-            .transparent()
-            .unwrap()
-            .legacy()
-            .unwrap();
-        let value = Zatoshis::const_from_u64(50_000);
-        let (first, _, txid) =
-            sim.generate_next_block_transparent(&[], &[(addr, value), (addr, value)]);
-        sim.generate_next_block_transparent(&[OutPoint::new(txid.into(), 0)], &[]);
-        sim.scan_cached_blocks(first, 2);
-        let coins = transparent(
-            sim.wallet().conn(),
-            account,
-            WalletNetwork::regtest(100_000),
-        )
-        .unwrap();
-        assert_eq!(coins.len(), 1);
-        assert_eq!(coins[0]["output_index"], 1);
-        assert_eq!(coins[0]["value_zatoshis"], 50_000);
-        assert_eq!(coins[0]["is_coinbase"], false);
-        assert!(coins[0].get("raw").is_none());
-        sim.wallet_mut().truncate_to_height(first).unwrap();
-        assert_eq!(
-            transparent(
-                sim.wallet().conn(),
-                account,
-                WalletNetwork::regtest(100_000)
-            )
-            .unwrap()
-            .len(),
-            2
-        );
     }
 }

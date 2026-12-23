@@ -66,15 +66,26 @@ fn a_reopened_wallet_requires_the_original_key_and_identity() {
     }
 }
 
-/// Fields of a compact block that upstream's scan reads without checking
-/// them, and panics on when they are malformed.
+/// Every block has one, and no two transactions share an id.
+#[cfg(feature = "ironwood-tx-build")]
+fn coinbase(block: u8) -> zcash_client_backend::proto::compact_formats::CompactTx {
+    zcash_client_backend::proto::compact_formats::CompactTx {
+        txid: vec![100 + block; 32],
+        ..Default::default()
+    }
+}
+
+/// Most of these are fields that upstream's scan reads without checking them,
+/// and panics on when they are malformed.
 #[cfg(feature = "ironwood-tx-build")]
 #[test]
 fn a_scan_refuses_malformed_compact_block_fields() {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use prost::Message;
     use serde_json::json;
-    use zcash_client_backend::proto::compact_formats::{CompactBlock, CompactOrchardAction};
+    use zcash_client_backend::proto::compact_formats::{
+        CompactBlock, CompactOrchardAction, CompactTxIn,
+    };
     use zcash_client_backend::scanning::testing::fake_compact_block;
     use zcash_ffi::wallet_db::access;
     use zcash_keys::keys::UnifiedSpendingKey;
@@ -145,7 +156,17 @@ fn a_scan_refuses_malformed_compact_block_fields() {
             &key,
         )
     };
-    let cases: [(&str, usize, fn(&mut CompactBlock)); 11] = [
+    type Change = fn(&mut CompactBlock);
+    let cases: [(&str, usize, Change); 13] = [
+        ("no coinbase transaction", 1, |b| {
+            b.vtx.remove(0);
+        }),
+        ("31-byte transparent prevout", 1, |b| {
+            b.vtx[1].vin.push(CompactTxIn {
+                prevout_txid: vec![7; 31],
+                prevout_index: 0,
+            })
+        }),
         ("height above u32::MAX", 0, |b| {
             b.height = u64::from(u32::MAX) + 1
         }),
@@ -217,13 +238,13 @@ fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
                 hash: vec![1; 32],
                 prev_hash: vec![0; 32],
                 chain_metadata: Some(Default::default()),
+                vtx: vec![coinbase((h % 100) as u8)],
                 ..Default::default()
             }
             .encode_to_vec(),
         )
     };
-    let mut scan =
-        json!({"op":"scan","handle":handle,"prior":prior,"value":{"height":419200},"revision":0});
+    let mut scan = json!({"op":"scan","handle":handle,"prior":prior});
     let mut wrong = scan.clone();
     wrong["prior"]["hash"] = json!("02".repeat(32));
     wrong["blocks"] = json!([STANDARD.encode(
@@ -232,6 +253,7 @@ fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
             hash: vec![1; 32],
             prev_hash: vec![2; 32],
             chain_metadata: Some(Default::default()),
+            vtx: vec![coinbase(0)],
             ..Default::default()
         }
         .encode_to_vec()
@@ -242,19 +264,8 @@ fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
         "the caller substituted a different birthday block"
     );
     scan["blocks"] = json!([block(419200)]);
-    let mut bad_history = scan.clone();
-    bad_history["transparent_transactions"] = json!([{
-        "height":419200, "block_hash":"01".repeat(32), "txid":"10".repeat(32), "hex":"ff"
-    }]);
-    assert!(
-        access(&bad_history, &key).is_err(),
-        "malformed transparent history advanced the scan"
-    );
     let before = access(&json!({"op":"info","handle":handle}), &key).unwrap();
     assert!(before["scanned"].is_null());
-    let mut stale = scan.clone();
-    stale["revision"] = json!(1);
-    assert!(access(&stale, &key).is_err());
     let start = std::time::Instant::now();
     let scanned = access(&scan, &key).unwrap();
     assert_eq!(scanned["scanned"], 419200);
@@ -262,7 +273,6 @@ fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
         access(&json!({"op":"info","handle":handle}), &key).unwrap()["scanned"],
         419200
     );
-    assert_eq!(scanned["revision"], 1);
     let unknown = access(
         &json!({
             "op":"memos", "handle": handle, "txid":"07".repeat(32), "height":419200
@@ -271,19 +281,12 @@ fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
     )
     .unwrap();
     assert_eq!(unknown, json!({"mined":false,"known":false,"memos":[]}));
-    let stale = json!({"op":"write","kind":"projection","handle":handle,"revision":0,
-        "value":{"height":419199}});
-    assert!(
-        access(&stale, &key).is_err(),
-        "a stale document replaced the scanned one"
-    );
     eprintln!(
         "One empty block with warm handle: {:?}, {} bytes",
         start.elapsed(),
         size()
     );
     scan["blocks"] = json!([block(419202)]);
-    scan["revision"] = json!(1);
     assert!(access(&scan, &key).is_err());
     access(&json!({"op":"close","handle":handle}), &key).unwrap();
     req["op"] = json!("open");
@@ -292,16 +295,7 @@ fn a_failed_scan_leaves_the_last_successful_checkpoint_intact() {
         let opened = access(&req, &key).unwrap();
         eprintln!("Reopen: {:?}", start.elapsed());
         assert_eq!(opened["scanned"], 419200);
-        let handle = opened["handle"].clone();
-        assert_eq!(
-            access(
-                &json!({"op":"read","handle":handle,"kind":"projection"}),
-                &key
-            )
-            .unwrap(),
-            json!({"revision":1,"value":{"height":419200}})
-        );
-        access(&json!({"op":"close","handle":handle}), &key).unwrap();
+        access(&json!({"op":"close","handle":opened["handle"]}), &key).unwrap();
     }
 }
 
@@ -319,7 +313,7 @@ fn only_the_live_owner_can_use_or_relinquish_a_wallet() {
     assert_eq!(handle.as_str().unwrap().len(), 64);
     req["op"] = json!("open");
     assert!(access(&req, &key).is_err());
-    let read = json!({"op":"read","kind":"pending","handle":handle});
+    let read = json!({"op":"read","handle":handle});
     assert_eq!(
         access(&read, &key).unwrap(),
         json!({"revision":0,"value":null})
@@ -335,7 +329,7 @@ fn only_the_live_owner_can_use_or_relinquish_a_wallet() {
 
 #[cfg(feature = "ironwood-tx-build")]
 #[test]
-fn a_stale_projection_cannot_discard_a_reservation() {
+fn a_stale_document_does_not_replace_a_newer_one() {
     use serde_json::json;
     use zcash_ffi::wallet_db::access;
     let dir = tempfile::tempdir().unwrap();
@@ -343,31 +337,23 @@ fn a_stale_projection_cannot_discard_a_reservation() {
     let file = dir.path().join("wallet.db");
     let mut req = json!({"op":"create","path":file,"wallet":"fixture","network":"main","fingerprint":"fixture-account"});
     let handle = access(&req, &key).unwrap()["handle"].clone();
-    let write = |kind: &str, value: u32| json!({"op":"write","kind":kind,"handle":handle,"revision":0,"value":{"marker":value}});
-    let reservation = write("pending", 1);
-    assert_eq!(access(&reservation, &key).unwrap()["revision"], 1);
-    assert_eq!(
-        access(&write("projection", 2), &key).unwrap()["revision"],
-        1
-    );
-    assert!(access(&write("pending", 3), &key).is_err());
-    assert!(access(&write("projection", 4), &key).is_err());
+    let write =
+        |value: u32| json!({"op":"write","handle":handle,"revision":0,"value":{"marker":value}});
+    assert_eq!(access(&write(1), &key).unwrap(), json!({"revision":1}));
+    assert!(access(&write(2), &key).is_err());
     access(&json!({"op":"close","handle":handle}), &key).unwrap();
     req["op"] = json!("open");
     let handle = access(&req, &key).unwrap()["handle"].clone();
-    for (kind, marker) in [("pending", 1), ("projection", 2)] {
-        let read = json!({"op":"read","kind":kind,"handle":handle});
-        assert_eq!(
-            access(&read, &key).unwrap(),
-            json!({"revision":1,"value":{"marker":marker}})
-        );
-    }
+    assert_eq!(
+        access(&json!({"op":"read","handle":handle}), &key).unwrap(),
+        json!({"revision":1,"value":{"marker":1}})
+    );
     access(&json!({"op":"close","handle":handle}), &key).unwrap();
 }
 
 #[cfg(feature = "ironwood-tx-build")]
 #[test]
-fn rewind_rolls_back_with_a_stale_projection_and_preserves_pending_on_rescan() {
+fn a_rewind_keeps_the_document_of_the_application() {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use prost::Message;
     use serde_json::json;
@@ -398,6 +384,7 @@ fn rewind_rolls_back_with_a_stale_projection_and_preserves_pending_on_rescan() {
                     hash: vec![n; 32],
                     prev_hash: vec![n - 1; 32],
                     chain_metadata: Some(Default::default()),
+                    vtx: vec![coinbase(n)],
                     ..Default::default()
                 }
                 .encode_to_vec(),
@@ -405,28 +392,27 @@ fn rewind_rolls_back_with_a_stale_projection_and_preserves_pending_on_rescan() {
         })
         .collect();
     access(
-        &json!({"op":"write","kind":"pending","value":{"hold":true},"revision":0,"handle":handle}),
+        &json!({"op":"write","value":{"hold":true},"revision":0,"handle":handle}),
         &key,
     )
     .unwrap();
-    access(&json!({"op":"scan","handle":handle,"prior":prior,"blocks":blocks,"value":{"height":419201},"revision":0}),&key).unwrap();
-    let mut rewind = json!({"op":"rewind","handle":handle,"height":419200,"revision":0,"value":{"height":419200}});
-    assert!(access(&rewind, &key).is_err());
+    access(
+        &json!({"op":"scan","handle":handle,"prior":prior,"blocks":blocks}),
+        &key,
+    )
+    .unwrap();
     access(&json!({"op":"close","handle":handle}), &key).unwrap();
     req["op"] = json!("open");
     let reopened = access(&req, &key).unwrap();
     assert_eq!(reopened["scanned"], 419201);
     let handle = reopened["handle"].clone();
-    rewind["handle"] = handle.clone();
-    rewind["revision"] = json!(1);
-    assert_eq!(access(&rewind, &key).unwrap()["scanned"], 419200);
-    let rescan = json!({"op":"rewind","handle":handle,"height":null,"revision":2,"value":null});
+    for (height, hash) in [(json!(419200), "01"), (json!(null), "00")] {
+        let rewind = json!({"op":"rewind","handle":handle,"height":height});
+        let info = json!({"birthday":419200,"scanned":height,"hash":hash.repeat(32)});
+        assert_eq!(access(&rewind, &key).unwrap(), info);
+    }
     assert_eq!(
-        access(&rescan, &key).unwrap()["scanned"],
-        serde_json::Value::Null
-    );
-    assert_eq!(
-        access(&json!({"op":"read","kind":"pending","handle":handle}), &key).unwrap()["value"],
+        access(&json!({"op":"read","handle":handle}), &key).unwrap()["value"],
         json!({"hold":true})
     );
     access(&json!({"op":"close","handle":handle}), &key).unwrap();
@@ -482,7 +468,7 @@ fn a_displaced_or_truncated_database_revokes_cached_access() {
     let key = [5; 32];
     let req = json!({"op":"create","path":file,"wallet":"fixture","network":"main","fingerprint":"fixture-account"});
     let handle = access(&req, &key).unwrap()["handle"].clone();
-    let read = json!({"op":"read","handle":handle,"kind":"pending"});
+    let read = json!({"op":"read","handle":handle});
     access(&read, &key).unwrap();
     #[cfg(unix)]
     {
