@@ -690,7 +690,9 @@ impl Delivery {
         ext: &zcash_client_sqlite::ExtensionTransaction,
         tx: &Transaction,
     ) -> rusqlite::Result<zcash_client_sqlite::InitialSend> {
-        let initial = ext.initial_send(self.txid)?;
+        let initial = ext
+            .initial_send(self.txid)
+            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
         self.store(ext, tx)?;
         Ok(initial)
     }

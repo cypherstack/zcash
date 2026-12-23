@@ -103,23 +103,33 @@ rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"]
 [target.'cfg(target_vendor = "apple")'.dependencies]
 core-foundation-sys = { version = "0.8.7", features = ["mac_os_10_8_features"] }
 
+# The tests derive hundreds of addresses and make proofs. librustzcash compiles
+# its own with optimizations too.
+[profile.test]
+opt-level = 3
+
 # zcash_client_sqlite 0.24.0 with the wallet transaction calls that upstream does
-# not have yet. The other crates come from the commit it was released from, so
-# that Cargo links one copy of their types. Their source is that of the releases,
-# but for doc comments and, in equihash, small refactors made after 0.3.1.
-# Remove this section when a release has those calls.
+# not have yet, and with three fixes: a coin that an unfinished payment to a TEX
+# address left behind is released, a wallet with two finished pool migrations can
+# go back to an earlier block, and a payment no longer derives every address of
+# the gap limit again. zcash_client_backend 0.26.0 with a scan that notices when a
+# transparent output is spent in the block that creates it. The other crates come
+# from the commit those were released from, so that Cargo links one copy of their
+# types. Their source is that of the releases, but for doc comments and, in
+# equihash, small refactors made after 0.3.1. Remove this section when releases
+# have all of this.
 [patch.crates-io]
-equihash = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-f4jumble = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-pczt = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zcash_address = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zcash_client_backend = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zcash_client_sqlite = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zcash_encoding = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zcash_keys = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zcash_pool_migration = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zcash_primitives = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zcash_proofs = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zcash_protocol = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zcash_transparent = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
-zip321 = { git = "https://github.com/cypherstack/librustzcash.git", rev = "2ea41a2ad49bd3ee1b7be6e878b94432c2216acf" }
+equihash = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+f4jumble = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+pczt = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zcash_address = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zcash_client_backend = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zcash_client_sqlite = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zcash_encoding = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zcash_keys = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zcash_pool_migration = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zcash_primitives = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zcash_proofs = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zcash_protocol = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zcash_transparent = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+zip321 = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
