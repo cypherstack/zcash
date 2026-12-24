@@ -1,0 +1,20 @@
+[package]
+name = "libsqlite3-sys"
+version = "0.35.0"
+edition = "2021"
+description = "The API of libsqlite3-sys 0.35, which rusqlite 0.37 needs, on a current release."
+license = "MIT"
+publish = false
+
+[dependencies]
+# An exact version, because src/sqlcipher.rs of zcash-ffi mirrors a struct of the
+# SQLCipher that comes with it.
+current = { package = "libsqlite3-sys", version = "=0.41.0" }
+
+# Those that rusqlite 0.37 turns on for the wallet database.
+[features]
+default = ["min_sqlite_version_3_14_0"]
+min_sqlite_version_3_14_0 = []
+bundled = ["current/bundled"]
+bundled_bindings = ["current/bundled_bindings"]
+bundled-sqlcipher = ["current/bundled-sqlcipher"]

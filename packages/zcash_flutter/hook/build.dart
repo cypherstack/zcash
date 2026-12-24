@@ -78,13 +78,13 @@ bool releaseProfile(Object? value) {
 }
 
 /// The crate files a rebuild depends on: everything under the manifest
-/// directory except cargo's `target` output and dot directories.
+/// directory except cargo's `target` output and dot files, but for `.cargo`.
 List<File> crateFiles(String manifestDir) {
   final files = <File>[];
   void walk(Directory directory) {
     for (final entity in directory.listSync(followLinks: false)) {
       final name = path.basename(entity.path);
-      if (name.startsWith('.')) continue;
+      if (name.startsWith('.') && name != '.cargo') continue;
       if (entity is File) {
         files.add(entity);
       } else if (entity is Directory && name != 'target') {
@@ -143,7 +143,7 @@ void main(List<String> args) async {
     }
 
     final release = releaseProfile(input.userDefines[cargoProfileUserDefine]);
-    // A short name, see [windowsPathHint].
+    // A short name, because Windows limits the length of a path.
     final targetTempDir = path.join(
       input.outputDirectoryShared.toFilePath(),
       'rust',

@@ -83,20 +83,6 @@ void main() {
     );
   });
 
-  test('names a path that is too long for OpenSSL on Windows', () {
-    const object =
-        r'\build\openssl-sys-0123456789abcdef\out\openssl-build\build\src'
-        r'\providers\implementations\ciphers'
-        r'\libdefault-lib-cipher_aes_cbc_hmac_sha512_etm_hw.obj';
-    final longest = r'C:\'.padRight(259 - object.length, 'a');
-
-    expect(windowsPathHint(longest), isEmpty);
-    expect(
-      windowsPathHint('${longest}aa'),
-      allOf(contains('${longest}aa'), contains('shorter by 2 or more')),
-    );
-  });
-
   test('host Cargo builds use the production wallet feature profile', () {
     expect(
       hostCargoBuildArguments(

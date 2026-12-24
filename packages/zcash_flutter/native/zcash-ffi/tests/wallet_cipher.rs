@@ -9,12 +9,42 @@ fn fingerprint(ufvk: &str) -> String {
 }
 
 #[test]
-fn encrypted_store_requires_cipher_provider() {
+fn sqlcipher_uses_the_provider_of_this_crate() {
     let conn = Connection::open_in_memory().unwrap();
-    let cipher: Option<String> = conn
-        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
-        .ok();
-    assert!(cipher.is_some_and(|v| !v.is_empty()), "SQLCipher required");
+    conn.pragma_update(None, "key", "a passphrase").unwrap();
+    let pragma = |name| {
+        conn.pragma_query_value(None, name, |r| r.get::<_, String>(0))
+            .unwrap()
+    };
+    assert_eq!(pragma("cipher_provider"), "rustcrypto");
+    // Before you change this, compare `Provider` in src/sqlcipher.rs with
+    // `struct sqlcipher_provider` of the new version.
+    assert!(pragma("cipher_version").starts_with("4.21."));
+}
+
+/// SQLCipher 4.6.1 wrote the file with the cryptography of OpenSSL 3.0.13.
+#[test]
+fn a_database_that_openssl_encrypted_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("wallet.db");
+    std::fs::write(&file, include_bytes!("fixtures/sqlcipher_openssl.db")).unwrap();
+    let open = |passphrase| {
+        let conn = Connection::open(&file)?;
+        conn.pragma_update(None, "key", passphrase)?;
+        let notes = conn
+            .prepare("SELECT memo FROM notes ORDER BY id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let damaged = conn
+            .prepare("PRAGMA cipher_integrity_check")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok::<_, rusqlite::Error>((notes, damaged))
+    };
+    let (notes, damaged) = open("a passphrase").unwrap();
+    assert_eq!(notes, [1, 2, 3].map(|id| format!("note {id} ").repeat(100)));
+    assert!(damaged.is_empty(), "{damaged:?}");
+    assert!(open("another").is_err());
 }
 
 #[cfg(feature = "ironwood-tx-build")]

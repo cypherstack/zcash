@@ -1,0 +1,5 @@
+# SQLCipher takes its cryptography from src/sqlcipher.rs, not from OpenSSL. Cargo
+# reads this file only when it runs in this directory or below it.
+[env.LIBSQLITE3_FLAGS]
+value = "-DSQLCIPHER_CRYPTO_CUSTOM=zcash_ffi_sqlcipher_setup -DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init"
+force = true

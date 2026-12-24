@@ -28,6 +28,7 @@ mod address;
 mod backup;
 #[cfg(feature = "ironwood-tx-build")]
 mod payment_request;
+mod sqlcipher;
 
 pub mod wallet_db;
 #[cfg(feature = "ironwood-tx-build")]

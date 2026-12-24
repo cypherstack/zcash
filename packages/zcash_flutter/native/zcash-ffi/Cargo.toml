@@ -17,7 +17,14 @@ name = "zcash-ffi"
 path = "src/main.rs"
 
 [dependencies]
-sha2 = "0.10"
+# The cryptography of SQLCipher, see src/sqlcipher.rs.
+aes = { version = "0.9", features = ["zeroize"] }
+cbc = { version = "0.2", features = ["zeroize"] }
+getrandom = "0.4"
+hmac = { version = "0.13", features = ["zeroize"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+sha2 = { version = "0.11", features = ["zeroize"] }
+
 schemerz = "0.3"
 schemerz-rusqlite = "0.371"
 uuid = "1"
@@ -97,9 +104,6 @@ orchard = { version = "0.17.0", features = ["test-dependencies"] }
 zcash_note_encryption = "0.5.1"
 rand = "0.10"
 
-[target.'cfg(any(target_os = "android", target_os = "windows"))'.dependencies]
-rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
-
 [target.'cfg(target_vendor = "apple")'.dependencies]
 core-foundation-sys = { version = "0.8.7", features = ["mac_os_10_8_features"] }
 
@@ -116,8 +120,8 @@ opt-level = 3
 # transparent output is spent in the block that creates it. The other crates come
 # from the commit those were released from, so that Cargo links one copy of their
 # types. Their source is that of the releases, but for doc comments and, in
-# equihash, small refactors made after 0.3.1. Remove this section when releases
-# have all of this.
+# equihash, small refactors made after 0.3.1. Remove them when releases have all
+# of this.
 [patch.crates-io]
 equihash = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
 f4jumble = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
@@ -133,3 +137,8 @@ zcash_proofs = { git = "https://github.com/cypherstack/librustzcash.git", rev = 
 zcash_protocol = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
 zcash_transparent = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
 zip321 = { git = "https://github.com/cypherstack/librustzcash.git", rev = "172bb61e20400c0e26080a0fb8e25e791223bf71" }
+# zcash_client_sqlite needs rusqlite 0.37. The libsqlite3-sys of that release
+# cannot take the cryptography of SQLCipher from src/sqlcipher.rs, and its SQLite
+# has RUSTSEC-2026-0459. This one passes a current libsqlite3-sys on. Remove it
+# when librustzcash takes rusqlite 0.44 or later.
+libsqlite3-sys = { path = "libsqlite3-sys" }

@@ -1,2 +1,4 @@
 
 target/
+# pub leaves dot folders out otherwise.
+!.cargo/

@@ -114,6 +114,7 @@ Future<String> buildAndroidLibrary({
       rustTriple: target.rustTriple,
       release: release,
     ),
+    workingDirectory: manifestDir,
     environment: environment,
   );
   if (result.exitCode != 0) {

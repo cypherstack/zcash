@@ -44,19 +44,9 @@ builds with it; rustup needs no default toolchain. It uses the fixed production-
 initialization to fail clearly if an overridden library lacks that profile.
 `ZCASH_FFI_LIB` overrides the library at runtime.
 
-The library carries SQLCipher, which it builds from source. What that needs
-of the build host depends on the target:
-
-- macOS and iOS: nothing more. SQLCipher uses the system's crypto.
-- Linux: the development files of OpenSSL (`libssl-dev` on Debian and
-  Ubuntu). The library links `libcrypto.so.3`, which has to be present where
-  the application runs.
-- Android and Windows: Perl, because OpenSSL is built from source and linked
-  in. On Windows it has to be a full Perl such as
-  [Strawberry Perl](https://strawberryperl.com), ahead of the one Git for
-  Windows ships on `PATH`: OpenSSL's configuration does not run on Git's.
-  And the path of the application's directory can have 45 characters at most:
-  OpenSSL does not build under a longer one.
+The library carries SQLCipher, which the hook builds from source with the C
+compiler that Flutter needs for the target. Its cryptography comes from Rust
+crates, so no host needs OpenSSL or Perl.
 
 An application that depends on this package but has no Zcash wallets can skip
 the native build. Nothing is compiled or bundled, and any call into the native
