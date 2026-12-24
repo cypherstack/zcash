@@ -3,7 +3,7 @@ description: >-
   Zcash wallet operations for Flutter and Dart over the bundled zcash-ffi
   Rust crate: key derivation, an encrypted librustzcash wallet database,
   payments and ZIP 318 migration.
-version: 0.0.6
+version: 0.0.6+1
 repository: https://github.com/cypherstack/zcash/tree/main/packages/zcash_flutter
 issue_tracker: https://github.com/cypherstack/zcash/issues
 topics:

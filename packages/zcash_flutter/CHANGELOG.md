@@ -1,3 +1,19 @@
+## 0.0.6+1
+
+- No host needs Perl or OpenSSL for the build any more. SQLCipher takes its
+  cryptography from Rust crates, on every platform. Before, that was an
+  OpenSSL built from source for Android and Windows, the `libcrypto.so.3` of
+  the system on Linux, and Apple's own library on macOS and iOS. The format
+  of the wallet file is the same.
+- On Windows the path of the application's directory can be longer than 45
+  characters.
+- The library for Android builds on a Windows host too.
+- Takes `zcash` 0.0.12 only. The constraint of 0.0.6 takes 0.0.13 too, whose
+  API is different, and this package does not compile with that.
+- SQLCipher is 4.21.0 with SQLite 3.54.1, which does not have
+  RUSTSEC-2026-0459 (CVE-2026-119375). `serde_json` is updated past three
+  advisories.
+
 ## 0.0.6
 
 - Needs `zcash` 0.0.12 (`zcash: ^0.0.12`).
