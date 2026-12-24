@@ -75,6 +75,7 @@ Future<String> buildIOSLibrary({
       rustTriple: triple,
       release: release,
     ),
+    workingDirectory: manifestDir,
     environment: iosCargoEnvironment(
       rustTriple: triple,
       deploymentTarget: deploymentTarget,

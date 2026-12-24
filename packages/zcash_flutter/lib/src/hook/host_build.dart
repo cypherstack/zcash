@@ -108,6 +108,7 @@ Future<String> buildHostLibrary({
       cross: cross,
       release: release,
     ),
+    workingDirectory: manifestDir,
     environment: hostCargoEnvironment(rustTriple),
   );
   if (result.exitCode != 0) {

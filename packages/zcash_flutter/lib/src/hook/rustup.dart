@@ -17,18 +17,20 @@ String pinnedRustToolchain(String manifestDir) {
 }
 
 /// Runs cargo or rustc from [toolchain]. rustup's default toolchain is not
-/// used, and need not exist.
+/// used, and need not exist. A build has to run in the directory of the crate,
+/// where cargo finds its `.cargo/config.toml`.
 Future<ProcessResult> runRust(
   String toolchain,
   String executable,
   List<String> arguments, {
+  String? workingDirectory,
   Map<String, String>? environment,
-}) => Process.run('rustup', [
-  'run',
-  toolchain,
-  executable,
-  ...arguments,
-], environment: environment);
+}) => Process.run(
+  'rustup',
+  ['run', toolchain, executable, ...arguments],
+  workingDirectory: workingDirectory,
+  environment: environment,
+);
 
 /// Installs [toolchain] unless rustup already has it.
 Future<void> ensureRustToolchain(String toolchain) async {
