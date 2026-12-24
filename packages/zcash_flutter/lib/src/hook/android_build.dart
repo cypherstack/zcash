@@ -5,23 +5,23 @@ import 'package:path/path.dart' as path;
 import '../production_native_profile.dart';
 import 'rustup.dart';
 
-({String rustTriple, String clangPrefix}) androidTarget(String architecture) =>
+({String rustTriple, String clangTarget}) androidTarget(String architecture) =>
     switch (architecture) {
       'arm64' => (
         rustTriple: 'aarch64-linux-android',
-        clangPrefix: 'aarch64-linux-android',
+        clangTarget: 'aarch64-linux-android',
       ),
       'arm' => (
         rustTriple: 'armv7-linux-androideabi',
-        clangPrefix: 'armv7a-linux-androideabi',
+        clangTarget: 'armv7a-linux-androideabi',
       ),
       'x64' => (
         rustTriple: 'x86_64-linux-android',
-        clangPrefix: 'x86_64-linux-android',
+        clangTarget: 'x86_64-linux-android',
       ),
       'ia32' => (
         rustTriple: 'i686-linux-android',
-        clangPrefix: 'i686-linux-android',
+        clangTarget: 'i686-linux-android',
       ),
       _ => throw ArgumentError.value(
         architecture,
@@ -30,23 +30,24 @@ import 'rustup.dart';
       ),
     };
 
+/// Makes cargo build with [clang], the one of the NDK. The NDK's wrapper for
+/// each target and API level is a shell script, which does not run on Windows.
 Map<String, String> androidCargoEnvironment({
-  required String toolchainBin,
+  required String clang,
   required String rustTriple,
-  required String clangPrefix,
+  required String clangTarget,
   required int ndkApi,
 }) {
-  final wrapper = path.join(toolchainBin, '$clangPrefix$ndkApi-clang');
+  final target = '--target=$clangTarget$ndkApi';
   final triple = rustTriple.replaceAll('-', '_');
   final tripleUpper = triple.toUpperCase();
   return {
-    'CARGO_TARGET_${tripleUpper}_LINKER': wrapper,
+    'CARGO_TARGET_${tripleUpper}_LINKER': clang,
     'CARGO_TARGET_${tripleUpper}_RUSTFLAGS':
-        '-C link-arg=-Wl,-z,max-page-size=16384',
-    'CC_$triple': wrapper,
-    'CXX_$triple': '$wrapper++',
-    'AR_$triple': path.join(toolchainBin, 'llvm-ar'),
-    'RANLIB_$triple': path.join(toolchainBin, 'llvm-ranlib'),
+        '-C link-arg=$target -C link-arg=-Wl,-z,max-page-size=16384',
+    'CC_$triple': clang,
+    'CFLAGS_$triple': target,
+    'AR_$triple': path.join(path.dirname(clang), 'llvm-ar'),
   };
 }
 
@@ -78,32 +79,16 @@ Future<String> buildAndroidLibrary({
   required bool release,
 }) async {
   final target = androidTarget(architecture);
-  final compiler = cCompiler;
-  if (compiler == null) {
+  if (cCompiler == null) {
     throw StateError(
       'building zcash-ffi for Android needs the NDK toolchain, and the build '
       'hook was not given one (code config has no cCompiler)',
     );
   }
-  final toolchainBin = File.fromUri(compiler).parent.path;
 
   final toolchain = pinnedRustToolchain(manifestDir);
   await ensureRustToolchain(toolchain);
   await ensureRustTarget(toolchain, target.rustTriple);
-
-  final environment = androidCargoEnvironment(
-    toolchainBin: toolchainBin,
-    rustTriple: target.rustTriple,
-    clangPrefix: target.clangPrefix,
-    ndkApi: ndkApi,
-  );
-  final wrapper = path.join(toolchainBin, '${target.clangPrefix}$ndkApi-clang');
-  if (!File(wrapper).existsSync()) {
-    throw StateError(
-      'the NDK has no clang wrapper for ${target.clangPrefix} at API $ndkApi '
-      '($wrapper)',
-    );
-  }
 
   final result = await runRust(
     toolchain,
@@ -115,7 +100,12 @@ Future<String> buildAndroidLibrary({
       release: release,
     ),
     workingDirectory: manifestDir,
-    environment: environment,
+    environment: androidCargoEnvironment(
+      clang: cCompiler.toFilePath(),
+      rustTriple: target.rustTriple,
+      clangTarget: target.clangTarget,
+      ndkApi: ndkApi,
+    ),
   );
   if (result.exitCode != 0) {
     throw StateError(
