@@ -58,6 +58,8 @@ use zcash_protocol::zip318::BlockSpacing;
 pub enum RecoveryError {
     Storage,
     NotReady,
+    /// The wallet checked the payment's inputs and cannot replay it on this chain.
+    ReplayIneligible,
     Proving,
     Unresolved,
 }
@@ -486,7 +488,11 @@ impl<'a, P: Parameters + Copy> Recovery<'a, P> {
             .db()
             .has_replayable_inputs(account, &tx, target.into())?
         {
-            return Err(RecoveryError::NotReady);
+            return Err(if step.is_none() {
+                RecoveryError::ReplayIneligible
+            } else {
+                RecoveryError::NotReady
+            });
         }
         let mut delivery = Delivery::new(self.account, approved, step);
         let (migration, id) = step.unzip();

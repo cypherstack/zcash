@@ -116,14 +116,14 @@ fn name(coin: OutPoint) -> String {
     format!("{}:{}", TxId::from_bytes(*coin.hash()), coin.n())
 }
 
-/// Prepares a move of the first coin of [`income`]. Returns the request that
+/// Prepares a move of one coin of [`income`]. Returns the request that
 /// hands it over.
-fn shield(handle: &Value) -> Value {
-    let selected = name(outpoint(&income(), 0));
+fn shield(handle: &Value, index: u32) -> Value {
+    let selected = name(outpoint(&income(), index));
     let mut prepare = json!({"op":"delivery","action":"preview","handle":handle,"tip":PRIOR + 5,"expiry":PRIOR + 46,"source":"transparent","outpoints":[selected],"payments":[],"send_all":false});
     let quote = delivery(&prepare);
     assert_eq!(quote["status"], "ok");
-    assert_eq!(quote["input"], 50_000);
+    assert_eq!(quote["input"], income().vout[index as usize].value);
     assert_eq!(quote["fee"], 15_000);
     assert_eq!(quote["change"], 0);
     prepare["action"] = json!("prepare");
@@ -156,7 +156,7 @@ fn status_of(handle: &Value, index: u32) -> Value {
 fn local_refusal_survives_concurrent_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let handle = fixture(&dir, &[income()]);
-    let mut request = shield(&handle);
+    let mut request = shield(&handle, 0);
     let txid = request["txid"].clone();
     assert_eq!(status_of(&handle, 0), "spendable");
     let reply = delivery(&request);
@@ -197,33 +197,43 @@ fn retry_rejects_rewound_funding() {
     retry_on_changed_fork(true);
 }
 
+fn unanswered(begin: &Value) -> Value {
+    let reply = delivery(begin);
+    assert_eq!(reply["status"], "ok");
+    assert_eq!(reply["initial"], begin["retry"] == false);
+    assert!(reply["hex"].is_string());
+    assert_eq!(
+        delivery(
+            &json!({"op":"delivery","action":"unknown","handle":begin["handle"],
+            "txid":begin["txid"],"attempt":reply["attempt"]})
+        )["status"],
+        "ok"
+    );
+    reply["hex"].clone()
+}
+
 fn retry_on_changed_fork(rewind: bool) {
     let dir = tempfile::tempdir().unwrap();
     let handle = fixture(&dir, &[income()]);
-    let mut begin = shield(&handle);
+    let mut begin = shield(&handle, 0);
     let txid = begin["txid"].clone();
-    let mut first = None;
-    for retry in [false, true] {
-        begin["retry"] = json!(retry);
-        let reply = delivery(&begin);
-        assert_eq!(reply["status"], "ok");
-        assert_eq!(reply["initial"], !retry);
-        if retry {
-            assert!(Some(&reply["hex"]) == first.as_ref());
-        } else {
-            let bytes = hex::decode(reply["hex"].as_str().unwrap()).unwrap();
-            let tx = Transaction::read(bytes.as_slice(), BranchId::Nu6_3).unwrap();
-            let inputs = tx.transparent_bundle().unwrap().vin();
-            assert_eq!(inputs.len(), 1);
-            assert!(inputs[0].prevout() == &outpoint(&income(), 0));
-            first = Some(reply["hex"].clone());
-        }
-        assert_eq!(
-            delivery(&json!({"op":"delivery","action":"unknown","handle":handle,
-            "txid":txid,"attempt":reply["attempt"]}))["status"],
-            "ok"
-        );
-    }
+    let first = unanswered(&begin);
+    let bytes = hex::decode(first.as_str().unwrap()).unwrap();
+    let tx = Transaction::read(bytes.as_slice(), BranchId::Nu6_3).unwrap();
+    let inputs = tx.transparent_bundle().unwrap().vin();
+    assert_eq!(inputs.len(), 1);
+    assert!(inputs[0].prevout() == &outpoint(&income(), 0));
+    begin["retry"] = json!(true);
+    assert!(unanswered(&begin) == first);
+
+    // A separate move of the other coin is pending when the first one
+    // becomes ineligible. Its original bytes must still be available.
+    let other_move = (!rewind).then(|| {
+        let mut next = shield(&handle, 1);
+        let raw = unanswered(&next);
+        next["retry"] = json!(true);
+        (next, raw)
+    });
     if rewind {
         access(&json!({"op":"rewind","height":null,"handle":handle}), &KEY).unwrap();
         // A replacement fork of exactly the same height, without the income.
@@ -232,14 +242,24 @@ fn retry_on_changed_fork(rewind: bool) {
         let other = transaction(34, outpoint(&income(), 0), STRANGER, &[40_000]);
         scan(&handle, 0, (6, 6), &[other]);
     }
-    let refused = delivery(&begin);
-    assert_eq!(refused["category"], "wallet_unavailable");
-    assert!(refused.get("hex").is_none());
+    // A missing transaction is still an error, even on a live handle.
+    let mut missing = begin.clone();
+    missing["txid"] = json!("00".repeat(32));
+    assert_eq!(delivery(&missing)["category"], "wallet_unavailable");
+
+    let blocked = delivery(&begin);
+    assert_eq!(blocked["status"], "ok");
+    assert_eq!(blocked["replay_ineligible"], true);
+    assert!(blocked.get("hex").is_none() && blocked.get("attempt").is_none());
     // No RPC can be made and failure to retry never releases an earlier hold.
     let status = delivery(&json!({"op":"delivery","action":"status","handle":handle,"txid":txid}));
     assert_eq!(status["status"], "ok");
     assert_eq!(status["delivery_status"], "unknown");
+    if let Some((next, raw)) = other_move {
+        assert!(unanswered(&next) == raw);
+    }
     access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
+    assert_eq!(delivery(&begin)["category"], "wallet_unavailable");
 }
 
 #[test]

@@ -17,6 +17,11 @@ external void _free(Pointer<Utf8> value);
 
 /// Creates or opens an encrypted wallet with a platform-protected key.
 /// Later operations use its process-local handle until the caller closes it.
+///
+/// On a retry of a payment or a move outside ZIP 318, `delivery` can answer
+/// `begin` with `replay_ineligible: true` in place of an attempt and bytes.
+/// The inputs cannot be used on the current chain. Keep the payment pending
+/// and try the next one. A database error still throws.
 Future<Map<String, Object?>> accessWalletDatabase(
   Map<String, Object?> request, [
   Uint8List? key,

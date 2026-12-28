@@ -2,7 +2,7 @@
 //! process death and an alternate authorization observed with the same txid.
 use crate::{
     wallet_db::{self, Unavailable},
-    wallet_recovery::{Delivery, Recovery},
+    wallet_recovery::{Delivery, Recovery, RecoveryError},
 };
 use serde_json::{json, Value};
 use zcash_protocol::TxId;
@@ -65,9 +65,15 @@ pub(super) fn dispatch(req: &Value) -> Result<Value> {
                         })
                         .map_err(|_| Unavailable)?
                 } else if retry {
-                    Recovery::open(conn, params, account)
+                    match Recovery::open(conn, params, account)
                         .and_then(|mut r| r.retry_payment(txid))
-                        .map_err(|_| Unavailable)?
+                    {
+                        Ok(delivery) => delivery,
+                        Err(RecoveryError::ReplayIneligible) => {
+                            return Ok(json!({"replay_ineligible":true}));
+                        }
+                        Err(_) => return Err(Unavailable),
+                    }
                 } else {
                     Prepared::take(prepared, txid, req)?.begin(conn, params, account)?
                 };
