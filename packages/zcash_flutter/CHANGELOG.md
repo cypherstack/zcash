@@ -1,4 +1,4 @@
-## Unreleased
+## 0.0.6+2
 
 - When a pending transaction cannot use its inputs, the wallet now returns
   `replay_ineligible` for that retry. A caller can keep the transaction
