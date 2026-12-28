@@ -503,6 +503,11 @@ fn secondary_accounts_share_a_scan_but_never_share_inputs() {
         assert!(wallet.call(bad).is_err());
     }
     wallet.assert_synced(&chain);
+    // Old callers can omit the source only while this is a single account.
+    let delivery = |h: &Value| json!({"handle": h, "action":"status", "txid": "00".repeat(32)});
+    let migration = |h: &Value| json!({"handle":h, "network":"main", "engine":"current"});
+    assert!(crate::wallet_delivery::dispatch(&delivery(&wallet.handle)).is_ok());
+    assert!(crate::zip318::plan_zip318_migration_json(&migration(&wallet.handle)).is_ok());
     let added = wallet.call(add.clone()).expect("add second account");
     assert_eq!(added["accounts"][1]["fingerprint"], fingerprint);
     assert_eq!(added["accounts"][1]["birthday"], BIRTHDAY);
@@ -510,6 +515,22 @@ fn secondary_accounts_share_a_scan_but_never_share_inputs() {
     assert_eq!(wallet.sync(&chain, 50, 2), [(BIRTHDAY, chain.tip())]);
     for _ in 0..2 {
         wallet.assert_synced(&chain);
+        let mut request = delivery(&wallet.handle);
+        let mut plan = migration(&wallet.handle);
+        assert!(crate::wallet_delivery::dispatch(&request).is_err());
+        assert!(crate::zip318::plan_zip318_migration_json(&plan).is_err());
+        for index in [json!(0), json!(1), Value::Null, json!(-1), json!(2)] {
+            request["account_index"] = index.clone();
+            plan["account_index"] = index.clone();
+            assert_eq!(
+                crate::wallet_delivery::dispatch(&request).is_ok(),
+                index == 0 || index == 1
+            );
+            assert_eq!(
+                crate::zip318::plan_zip318_migration_json(&plan).is_ok(),
+                index == 0
+            );
+        }
         let root = wallet.call(json!({"op":"view","account_index":0})).unwrap();
         let child = wallet.call(json!({"op":"view","account_index":1})).unwrap();
         assert!(root["outputs"].as_array().unwrap().is_empty());

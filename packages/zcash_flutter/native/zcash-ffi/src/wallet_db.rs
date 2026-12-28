@@ -294,17 +294,16 @@ fn session(handle: &str) -> ResultOf<Session> {
 }
 
 pub(crate) fn with_wallet<T>(
-    handle: &str,
+    request: &Value,
     f: impl FnOnce(&mut Connection, WalletNetwork, AccountUuid, &mut Option<Delivery>) -> ResultOf<T>,
 ) -> ResultOf<T> {
-    with_payment(handle, Some(0), |conn, params, account, delivery, _| {
+    with_payment(request, |conn, params, account, delivery, _| {
         f(conn, params, account, delivery)
     })
 }
 
 pub(crate) fn with_payment<T>(
-    handle: &str,
-    index: Option<u32>,
+    request: &Value,
     f: impl FnOnce(
         &mut Connection,
         WalletNetwork,
@@ -313,15 +312,16 @@ pub(crate) fn with_payment<T>(
         &mut Option<crate::wallet_delivery::Prepared>,
     ) -> ResultOf<T>,
 ) -> ResultOf<T> {
-    let session = session(handle)?;
+    let session = session(string(request, "handle")?)?;
     let mut guard = session.lock().map_err(|_| Unavailable)?;
     let wallet = guard.as_mut().ok_or(Unavailable)?;
     wallet.check_file()?;
-    // A legacy caller can only address a single-account wallet.
-    if index.is_none() && !wallet.secondary.is_empty() {
+    // Check the original request under the writer lock before applying any
+    // single-account defaults, including for ZIP 318 and retry attempts.
+    if request.get("account_index").is_none() && !wallet.secondary.is_empty() {
         return Err(Unavailable);
     }
-    let owner = wallet.account_at(index.unwrap_or(0))?;
+    let owner = wallet.account_at(accounts::index(request)?)?;
     if wallet.delivery.as_ref().is_some_and(|d| d.owner() != owner)
         || wallet.prepared.as_ref().is_some_and(|p| p.owner != owner)
     {

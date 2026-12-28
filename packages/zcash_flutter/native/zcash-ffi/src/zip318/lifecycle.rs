@@ -626,8 +626,7 @@ pub(super) fn run(req: &Value) -> ResultOf<Value> {
             NetworkType::Regtest => run_for(regtest_params(nu63), req, None),
         };
     }
-    let handle = req["handle"].as_str().ok_or_else(invalid)?;
-    wallet_db::with_wallet(handle, |conn, params, account, delivery| {
+    wallet_db::with_wallet(req, |conn, params, account, delivery| {
         if delivery.is_some()
             || params.network_type() != network
             || (network == NetworkType::Regtest
