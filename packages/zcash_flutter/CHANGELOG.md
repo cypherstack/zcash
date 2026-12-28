@@ -1,3 +1,9 @@
+## Unreleased
+
+- When a pending transaction cannot use its inputs, the wallet now returns
+  `replay_ineligible` for that retry. A caller can keep the transaction
+  pending and retry the next one. Database failures still report an error.
+
 ## 0.0.6+1
 
 - No host needs Perl or OpenSSL for the build any more. SQLCipher takes its
