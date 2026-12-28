@@ -19,6 +19,9 @@ fn field<'a>(request: &'a Value, name: &str) -> Result<&'a str> {
 pub(super) fn dispatch(req: &Value) -> Result<Value> {
     wallet_db::with_payment(
         field(req, "handle")?,
+        req.get("account_index")
+            .map(|_| wallet_db::accounts::index(req))
+            .transpose()?,
         |conn, params, account, live, prepared| {
             let action = field(req, "action")?;
             if matches!(action, "prepare" | "preview") && live.is_none() {

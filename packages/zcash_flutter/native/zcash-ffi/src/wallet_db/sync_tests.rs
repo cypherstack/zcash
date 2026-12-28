@@ -462,3 +462,72 @@ fn notes_wait_for_their_confirmations_between_batches() {
         );
     }
 }
+
+#[test]
+fn secondary_accounts_share_a_scan_but_never_share_inputs() {
+    use zcash_client_backend::proto::compact_formats::TxOut;
+    use zcash_keys::keys::transparent::{IncomingViewingKey, NonHardenedChildIndex};
+    let mut chain = Chain::new(0, 12);
+    let seed = [42; 32];
+    let other = UnifiedSpendingKey::from_seed(
+        &MainNetwork,
+        &seed,
+        zip32::AccountId::try_from(1u32).unwrap(),
+    )
+    .unwrap()
+    .to_unified_full_viewing_key();
+    let ufvk = other.encode(&MainNetwork).unwrap();
+    let key = other.p2pkh().unwrap().derive_external_ivk().unwrap();
+    let script = key
+        .derive_address(NonHardenedChildIndex::from_index(3).unwrap())
+        .unwrap()
+        .script();
+    chain.blocks[0].vtx[1].vout.push(TxOut {
+        value: NOTE,
+        script_pub_key: zcash_transparent::address::Script::from(script).0 .0,
+    });
+    let mut wallet = Fixture::new(&chain);
+    wallet.sync(&chain, 20, 1);
+    let fingerprint = hex::encode(Sha256::digest(format!(
+        "zcash-account-fingerprint-v1\0mainnet\0{}\0{ufvk}",
+        1
+    )));
+    let add = json!({"op":"add_account", "account_index":1, "fingerprint":fingerprint, "seed":hex::encode(seed)});
+    for (key, value) in [
+        ("seed", json!(hex::encode([43; 32]))),
+        ("account_index", json!(2)),
+        ("fingerprint", json!("wrong")),
+    ] {
+        let mut bad = add.clone();
+        bad[key] = value;
+        assert!(wallet.call(bad).is_err());
+    }
+    wallet.assert_synced(&chain);
+    let added = wallet.call(add.clone()).expect("add second account");
+    assert_eq!(added["accounts"][1]["fingerprint"], fingerprint);
+    assert_eq!(added["accounts"][1]["birthday"], BIRTHDAY);
+    assert!(wallet.call(add).is_err());
+    assert_eq!(wallet.sync(&chain, 50, 2), [(BIRTHDAY, chain.tip())]);
+    for _ in 0..2 {
+        wallet.assert_synced(&chain);
+        let root = wallet.call(json!({"op":"view","account_index":0})).unwrap();
+        let child = wallet.call(json!({"op":"view","account_index":1})).unwrap();
+        assert!(root["outputs"].as_array().unwrap().is_empty());
+        assert_eq!(child["outputs"].as_array().unwrap().len(), 1);
+        assert!(child["inputs"]["sapling"]["notes"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let balances = wallet
+            .call(json!({"op":"balances","account_index":1}))
+            .unwrap();
+        assert_eq!(balances["sapling"]["total"], 0);
+        assert_eq!(balances["transparent"]["spendable"], NOTE);
+        for index in [json!(-1), json!(2), json!(null), json!("1")] {
+            assert!(wallet
+                .call(json!({"op":"view","account_index":index}))
+                .is_err());
+        }
+        wallet.reopen();
+    }
+}

@@ -311,9 +311,8 @@ fn sends(conn: &Connection, account: AccountUuid, params: WalletNetwork) -> Resu
 }
 
 impl Wallet {
-    pub(super) fn sends(&self) -> ResultOf<Value> {
-        let sends = self
-            .account
+    pub(super) fn sends(&self, account: Option<AccountUuid>) -> ResultOf<Value> {
+        let sends = account
             .map(|id| sends(&self.conn, id, self.params))
             .transpose()?;
         Ok(json!({"sends":sends.unwrap_or_default()}))
@@ -330,7 +329,7 @@ impl Wallet {
     /// addresses of the wallet are known to be none.
     pub(super) fn memos(&mut self, req: &Value) -> ResultOf<Value> {
         use rusqlite::OptionalExtension;
-        let account = self.account.ok_or(Unavailable)?;
+        let account = self.account_at(accounts::index(req)?)?;
         let txid = TxId::from_hex(string(req, "txid")?).map_err(|_| Unavailable)?;
         let height = req["height"]
             .as_u64()
@@ -403,7 +402,7 @@ impl Wallet {
     /// the first page was read: pages from before and after a scan or a rewind
     /// do not fit together.
     pub(super) fn history_page(&mut self, req: &Value) -> ResultOf<Value> {
-        let id = self.account.ok_or(Unavailable)?;
+        let id = self.account_at(accounts::index(req)?)?;
         if string(req, "hash")? != self.info()?["hash"] {
             return Err(Unavailable);
         }
@@ -415,9 +414,9 @@ impl Wallet {
         Ok(json!({"entries":entries, "more": entries.len() == PAGE_SIZE as usize}))
     }
 
-    pub(super) fn view(&mut self) -> ResultOf<Value> {
+    pub(super) fn view(&mut self, account: Option<AccountUuid>) -> ResultOf<Value> {
         let mut data = self.info()?;
-        let Some(id) = self.account else {
+        let Some(id) = account else {
             return Ok(data);
         };
         data["inputs"] = inputs(&self.conn, id)?;
@@ -426,7 +425,7 @@ impl Wallet {
         if !data["scanned"].is_null() {
             let target = height(&data["scanned"])? + 1;
             data["outputs"] = json!(transparent(&self.conn, id, self.params, target)?);
-            data["spendable_ironwood"] = self.balances()?["ironwood"]["spendable"].take();
+            data["spendable_ironwood"] = self.balances(id)?["ironwood"]["spendable"].take();
         }
         Ok(data)
     }
