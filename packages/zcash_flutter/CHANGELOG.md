@@ -1,9 +1,10 @@
-## Unreleased
+## 0.0.6+3
 
 - Estimate ZIP 318 display times with consensus block spacing across upgrades.
 - Use the validated ZIP 321 request for both the payment total and the proposal.
 - Look up transparent input derivations in one batch before signing.
 - Use `decodePaymentAddress` for the metadata and receiver inventory in one call.
+
 ## 0.0.6+2
 
 - When a pending transaction cannot use its inputs, the wallet now returns
