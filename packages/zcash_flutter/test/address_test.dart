@@ -37,13 +37,30 @@ const _regtestTex = 'texregtest1qszqgpqyqszqgpqyqszqgpqyqszqgpqyn2zhqm';
 const _regtestR2OrchardP2pkh =
     'turegtest1sjp8e03rte5r6dy68nd7zm3k25jwwd2m2jp07eq02ags509rp4nhs4hzyq4w0e2w0djm7p4ta4e5ptrf8nwvvfz7y7k9tn2fuva66sma4x4mlwt30gq27jezle3srf4jw0l2wp9llp3';
 
+class _CountingBindings implements ZcashFfiBindings {
+  int calls = 0;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+
+  @override
+  String decodeAddress(String addr, String network) {
+    calls++;
+    return ZcashFfiBindings.instance.decodeAddress(addr, network);
+  }
+}
+
 ProposalOutput _route(
   String address, {
   ZcashNetwork network = ZcashNetwork.mainnet,
   Uint8List? memo,
   int targetHeight = 3500000,
+  ZcashFfiBindings? bindings,
 }) {
-  final metadata = decodeNativeAddress(address: address, network: network);
+  final (:metadata, :inventory) = decodePaymentAddress(
+    address: address,
+    network: network,
+    bindings: bindings,
+  );
   return resolveProposalOutput(
     recipient: ProposalRecipient(
       address: address,
@@ -51,9 +68,7 @@ ProposalOutput _route(
       memo: memo,
     ),
     address: metadata,
-    unifiedReceivers: metadata.receiverType == ZcashAddressReceiverType.unified
-        ? inventoryUnifiedAddressReceivers(address: address, network: network)
-        : null,
+    unifiedReceivers: inventory,
     network: metadata.network,
     targetHeight: targetHeight,
     transactionExpiryHeight: targetHeight + 40,
@@ -66,6 +81,14 @@ Matcher _refuses(ProposalRoutingRefusal refusal) => throwsA(
 );
 
 void main() {
+  test('payment routing decodes each recipient once', () {
+    for (final address in [_p2pkh, _r0OrchardSaplingP2pkh, _r2P2pkhExpiry]) {
+      final bindings = _CountingBindings();
+      _route(address, bindings: bindings);
+      expect(bindings.calls, 1);
+    }
+  });
+
   test(
     'a payment goes to the best receiver, with a memo if that takes one',
     () {

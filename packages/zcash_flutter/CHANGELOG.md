@@ -1,3 +1,6 @@
+## Unreleased
+
+- Use `decodePaymentAddress` for the metadata and receiver inventory in one call.
 ## 0.0.9
 
 - When a pending transaction cannot use its inputs, the wallet now returns
