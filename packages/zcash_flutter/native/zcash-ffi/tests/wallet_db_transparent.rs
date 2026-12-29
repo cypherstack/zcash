@@ -265,19 +265,32 @@ fn retry_on_changed_fork(rewind: bool) {
 #[test]
 fn exact_transparent_selection_accepts_fifty_coins_and_rejects_fifty_one() {
     let dir = tempfile::tempdir().unwrap();
+    let other = viewing()
+        .p2pkh()
+        .unwrap()
+        .derive_internal_ivk()
+        .unwrap()
+        .default_address()
+        .0;
     let deposits: Vec<_> = (0..26)
         .map(|i| {
             let spent = OutPoint::new([38; 32], i.into());
-            let mut deposit = transaction(40 + i, spent, own(), &[50_000, 50_000]);
+            let mut deposit = transaction(
+                40 + i,
+                spent,
+                if i == 1 { other } else { own() },
+                &[50_000, 50_000],
+            );
             deposit.index = 1 + u64::from(i);
             deposit
         })
         .collect();
     let handle = fixture(&dir, &deposits);
-    let coins: Vec<_> = deposits
+    let mut coins: Vec<_> = deposits
         .iter()
         .flat_map(|tx| [0, 1].map(|index| name(outpoint(tx, index))))
         .collect();
+    coins.swap(0, 3);
     let mut req = json!({"op":"delivery","action":"preview","handle":handle,
         "tip":PRIOR + 5,"expiry":PRIOR + 46,"source":"transparent","outpoints":&coins[..51],"payments":[],"send_all":false});
     assert_ne!(delivery(&req)["status"], "ok");
@@ -288,5 +301,21 @@ fn exact_transparent_selection_accepts_fifty_coins_and_rejects_fifty_one() {
     assert!(quote["outpoints"] == req["outpoints"]);
     req["outpoints"][0] = json!(coins[1]);
     assert_ne!(delivery(&req)["status"], "ok");
+
+    // Repeated receivers from both scopes, deliberately out of scan order.
+    req["outpoints"] = quote["outpoints"].clone();
+    req["action"] = json!("prepare");
+    req["seed"] = json!(hex::encode([42; 32]));
+    let signed = delivery(&req);
+    assert_eq!(signed["status"], "ok");
+    let begin = json!({"op":"delivery","action":"begin","handle":handle,
+        "txid":signed["txid"],"token":signed["token"],"retry":false,"migration":false});
+    let bytes = hex::decode(unanswered(&begin).as_str().unwrap()).unwrap();
+    let tx = Transaction::read(bytes.as_slice(), BranchId::Nu6_3).unwrap();
+    let inputs = tx.transparent_bundle().unwrap().vin();
+    assert!(inputs
+        .iter()
+        .map(|input| name(input.prevout().clone()))
+        .eq(coins.into_iter().take(50)));
     access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
 }
