@@ -21,9 +21,11 @@ use zcash_client_backend::{
     },
     fees::{ChangeValue, StandardFeeRule, TransactionBalance},
     proposal::{Proposal, ShieldedInputs},
-    wallet::OvkPolicy,
+    wallet::{OvkPolicy, TransparentAddressMetadata},
 };
 use zcash_client_sqlite::{util::SystemClock, AccountUuid, ReceivedNoteId, WalletDb};
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
+use zcash_keys::keys::transparent::TransparentKeyScope;
 use zcash_keys::{address::Address, keys::UnifiedSpendingKey};
 use zcash_primitives::{
     block::BlockHash,
@@ -131,22 +133,43 @@ fn expired(expiry: Option<u64>) -> Result<bool> {
 }
 
 struct Destinations {
-    payments: Vec<Payment>,
+    request: TransactionRequest,
     pools: BTreeMap<usize, PoolType>,
     shape: Shape,
     expires_at: Option<u64>,
     total: Zatoshis,
 }
 
+#[test]
+fn request_total_is_checked_before_funding() {
+    use zcash_keys::keys::UnifiedAddressRequest;
+    let params = WalletNetwork::regtest(1);
+    let recipient = UnifiedSpendingKey::from_seed(&params, &[42; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .default_address(UnifiedAddressRequest::ORCHARD)
+        .0
+        .encode(&params);
+    let parse = |amount| {
+        Destinations::parse(
+            &json!({"payments":[
+                {"address":recipient,"amount":1,"pool":"ironwood"},
+                {"address":recipient,"amount":amount,"pool":"ironwood"}
+            ]}),
+            &params,
+            50.into(),
+        )
+    };
+    let max = 2_100_000_000_000_000_u64;
+    assert_eq!(parse(max - 1).ok().unwrap().total.into_u64(), max);
+    assert!(parse(max).is_err());
+}
+
 impl Destinations {
     fn parse(req: &Value, params: &WalletNetwork, expiry: BlockHeight) -> Result<Self> {
-        let mut destinations = Self {
-            payments: vec![],
-            pools: BTreeMap::new(),
-            shape: Shape::default(),
-            expires_at: None,
-            total: Zatoshis::ZERO,
-        };
+        let mut payments = vec![];
+        let mut shape = Shape::default();
+        let mut pools = BTreeMap::new();
+        let mut expires_at: Option<u64> = None;
         for (i, p) in req["payments"]
             .as_array()
             .ok_or(Unavailable)?
@@ -163,29 +186,28 @@ impl Destinations {
                     return Err(Unavailable);
                 }
                 if let Some(e) = ua.expiry_time() {
-                    destinations.expires_at =
-                        Some(destinations.expires_at.map_or(e, |prev| prev.min(e)));
+                    expires_at = Some(expires_at.map_or(e, |prev| prev.min(e)));
                 }
             }
             let pool = match field(p, "pool")? {
                 "ironwood" => {
-                    destinations.shape.ironwood_outputs += 1;
+                    shape.ironwood_outputs += 1;
                     PoolType::IRONWOOD
                 }
                 "sapling" => {
-                    destinations.shape.sapling_outputs += 1;
+                    shape.sapling_outputs += 1;
                     PoolType::SAPLING
                 }
                 "transparent"
                     if recipient.to_transparent_address().is_some()
                         && !matches!(recipient, Address::Tex(_)) =>
                 {
-                    destinations.shape.transparent_outputs += 1;
+                    shape.transparent_outputs += 1;
                     PoolType::TRANSPARENT
                 }
                 _ => return Err(Unavailable),
             };
-            destinations.pools.insert(i, pool);
+            pools.insert(i, pool);
             let memo = if p["memo"].is_null() {
                 None
             } else {
@@ -195,16 +217,26 @@ impl Destinations {
             let amount =
                 Zatoshis::from_u64(p["amount"].as_u64().filter(|v| *v > 0).ok_or(Unavailable)?)
                     .map_err(|_| Unavailable)?;
-            destinations.total = (destinations.total + amount).ok_or(Unavailable)?;
-            destinations.payments.push(
+            payments.push(
                 Payment::new(addr, Some(amount), memo, None, None, vec![])
                     .map_err(|_| Unavailable)?,
             );
         }
-        if expired(destinations.expires_at)? {
+        if expired(expires_at)? {
             return Err(Unavailable);
         }
-        Ok(destinations)
+        let request = TransactionRequest::new(payments).map_err(|_| Unavailable)?;
+        let total = request
+            .total()
+            .map_err(|_| Unavailable)?
+            .ok_or(Unavailable)?;
+        Ok(Self {
+            request,
+            pools,
+            shape,
+            expires_at,
+            total,
+        })
     }
 
     // Adding a change output can itself cross a ZIP 317 fee boundary. A
@@ -289,7 +321,9 @@ pub(super) fn prepare(
     let mut dest = Destinations::parse(req, &params, expiry)?;
     let sweep = pool != Some(ShieldedPool::Ironwood);
     let send_all = req["send_all"].as_bool().ok_or(Unavailable)?;
-    if sweep != dest.payments.is_empty() || (send_all && dest.payments.len() != 1) {
+    if sweep != dest.request.payments().is_empty()
+        || (send_all && dest.request.payments().len() != 1)
+    {
         return Err(Unavailable);
     }
     let approved = bounded_inputs(req.get("nullifiers"))?;
@@ -361,7 +395,7 @@ pub(super) fn prepare(
         .into_iter()
         .collect();
     let proposal = Proposal::single_step(
-        TransactionRequest::new(dest.payments).map_err(|_| Unavailable)?,
+        dest.request,
         dest.pools,
         coins,
         NonEmpty::from_vec(notes).map(ShieldedInputs::from_parts),
@@ -395,6 +429,32 @@ pub(super) fn prepare(
         nullifiers,
     });
     Ok(reply)
+}
+
+// The wallet returns one slot per input, including repeated receivers.
+// A missing slot must never shift a later key onto a different input.
+fn signing_paths(
+    count: usize,
+    metadata: Vec<Option<TransparentAddressMetadata>>,
+) -> Result<Vec<(TransparentKeyScope, NonHardenedChildIndex)>> {
+    if metadata.len() != count {
+        return Err(Unavailable);
+    }
+    metadata
+        .into_iter()
+        .map(|entry| {
+            let entry = entry.ok_or(Unavailable)?;
+            let scope = entry.scope().ok_or(Unavailable)?;
+            Ok((scope, entry.address_index().ok_or(Unavailable)?))
+        })
+        .collect()
+}
+
+#[test]
+fn signing_requires_one_complete_derivation_per_input() {
+    assert!(signing_paths(1, vec![]).is_err());
+    assert!(signing_paths(1, vec![None]).is_err());
+    assert!(signing_paths(0, vec![None]).is_err());
 }
 
 // The imported wallet has no ZIP 32 derivation metadata. Resolve Sapling
@@ -431,6 +491,19 @@ fn sign(
     {
         return Err(Unavailable);
     }
+    let inputs = proposal.steps().first().transparent_inputs();
+    let paths = if inputs.is_empty() {
+        vec![]
+    } else {
+        let receivers = inputs
+            .iter()
+            .map(|coin| coin.recipient())
+            .collect::<Vec<_>>();
+        signing_paths(
+            inputs.len(),
+            db.get_transparent_addresses_metadata(account, &receivers)?,
+        )?
+    };
     let mut rng = BuildRng::os();
     let pczt = create_pczt_from_proposal::<_, _, Infallible, _, Infallible, _>(
         db,
@@ -450,12 +523,7 @@ fn sign(
         .inputs()
         .iter()
         .map(|i| OutPoint::new(*i.prevout_txid(), *i.prevout_index()))
-        .eq(proposal
-            .steps()
-            .first()
-            .transparent_inputs()
-            .iter()
-            .map(|coin| coin.outpoint().clone()))
+        .eq(inputs.iter().map(|coin| coin.outpoint().clone()))
     {
         return Err(Unavailable);
     }
@@ -524,23 +592,11 @@ fn sign(
         .map_err(|_| Unavailable)?
         .finish();
     let mut signer = Signer::new(proved, params.network_type()).map_err(|_| Unavailable)?;
-    for (i, coin) in proposal
-        .steps()
-        .first()
-        .transparent_inputs()
-        .iter()
-        .enumerate()
-    {
-        let metadata = db
-            .get_transparent_address_metadata(account, &coin.recipient())?
-            .ok_or(Unavailable)?;
+    for (i, (scope, index)) in paths.into_iter().enumerate() {
         let key = usk
             .transparent()
             .ok_or(Unavailable)?
-            .derive_secret_key(
-                metadata.scope().ok_or(Unavailable)?,
-                metadata.address_index().ok_or(Unavailable)?,
-            )
+            .derive_secret_key(scope, index)
             .map_err(|_| Unavailable)?;
         signer.sign_transparent(i, &key).map_err(|_| Unavailable)?;
     }
