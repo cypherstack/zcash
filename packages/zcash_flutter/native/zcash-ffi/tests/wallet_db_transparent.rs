@@ -368,10 +368,23 @@ fn exact_transparent_selection_accepts_fifty_coins_and_rejects_fifty_one() {
     let recipient = income.transparent_bundle().unwrap().vout()[0]
         .recipient_address()
         .unwrap();
+    let other = UnifiedSpendingKey::from_seed(&MainNetwork, &[42; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key()
+        .p2pkh()
+        .unwrap()
+        .derive_internal_ivk()
+        .unwrap()
+        .default_address()
+        .0;
     let mut history = vec![];
     let mut coins = vec![];
     for i in 0..26 {
-        let coin = transaction(OutPoint::new([38; 32], i), recipient, [50_000, 50_000]);
+        let coin = transaction(
+            OutPoint::new([38; 32], i),
+            if i == 1 { other } else { recipient },
+            [50_000, 50_000],
+        );
         history.push(observation(3_428_143, &coin));
         for index in [0, 1] {
             coins.push(format!("{}:{index}", coin.txid()));
@@ -384,6 +397,7 @@ fn exact_transparent_selection_accepts_fifty_coins_and_rejects_fifty_one() {
         &KEY,
     )
     .unwrap();
+    coins.swap(0, 3);
     let mut req = json!({"op":"delivery","action":"preview","handle":handle,
         "tip":3_428_147,"expiry":3_428_188,"source":"transparent","outpoints":&coins[..51],"payments":[],"send_all":false});
     assert_ne!(delivery(&req)["status"], "ok");
@@ -394,5 +408,25 @@ fn exact_transparent_selection_accepts_fifty_coins_and_rejects_fifty_one() {
     assert!(quote["outpoints"] == req["outpoints"]);
     req["outpoints"][0] = json!(coins[1]);
     assert_ne!(delivery(&req)["status"], "ok");
+
+    // Repeated receivers from both scopes, deliberately out of scan order.
+    req["outpoints"] = quote["outpoints"].clone();
+    req["action"] = json!("prepare");
+    req["seed"] = json!(hex::encode([42; 32]));
+    let signed = delivery(&req);
+    assert_eq!(signed["status"], "ok");
+    let begin = json!({"op":"delivery","action":"begin","handle":handle,
+        "txid":signed["txid"],"token":signed["token"],"retry":false,"migration":false});
+    let bytes = hex::decode(unanswered(&begin).as_str().unwrap()).unwrap();
+    let tx = Transaction::read(bytes.as_slice(), BranchId::Nu6_3).unwrap();
+    let inputs = tx.transparent_bundle().unwrap().vin();
+    assert!(inputs
+        .iter()
+        .map(|input| format!(
+            "{}:{}",
+            zcash_protocol::TxId::from_bytes(*input.prevout().hash()),
+            input.prevout().n()
+        ))
+        .eq(coins.into_iter().take(50)));
     access(&json!({"op":"close","handle":handle}), &KEY).unwrap();
 }

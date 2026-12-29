@@ -1,5 +1,6 @@
 ## Unreleased
 
+- Look up transparent input derivations in one batch before signing.
 - Use `decodePaymentAddress` for the metadata and receiver inventory in one call.
 ## 0.0.6+2
 

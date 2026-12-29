@@ -21,9 +21,10 @@ use zcash_client_backend::{
     },
     fees::{ChangeValue, StandardFeeRule, TransactionBalance},
     proposal::{Proposal, ShieldedInputs},
-    wallet::OvkPolicy,
+    wallet::{OvkPolicy, TransparentAddressMetadata},
 };
 use zcash_client_sqlite::{util::SystemClock, AccountUuid, ReceivedNoteId, WalletDb};
+use zcash_keys::keys::transparent::NonHardenedChildIndex;
 use zcash_keys::{
     address::Address,
     keys::{transparent::TransparentKeyScope, UnifiedSpendingKey},
@@ -405,6 +406,38 @@ pub(super) fn prepare(
     Ok(reply)
 }
 
+// The wallet returns one slot per input, including repeated receivers.
+// A missing slot must never shift a later key onto a different input.
+fn signing_paths(
+    count: usize,
+    metadata: Vec<Option<TransparentAddressMetadata>>,
+) -> Result<Vec<(TransparentKeyScope, NonHardenedChildIndex)>> {
+    if metadata.len() != count {
+        return Err(Unavailable);
+    }
+    metadata
+        .into_iter()
+        .map(|entry| {
+            let entry = entry.ok_or(Unavailable)?;
+            let scope = entry.scope().ok_or(Unavailable)?;
+            if !matches!(
+                scope,
+                TransparentKeyScope::INTERNAL | TransparentKeyScope::EXTERNAL
+            ) {
+                return Err(Unavailable);
+            }
+            Ok((scope, entry.address_index().ok_or(Unavailable)?))
+        })
+        .collect()
+}
+
+#[test]
+fn signing_requires_one_complete_derivation_per_input() {
+    assert!(signing_paths(1, vec![]).is_err());
+    assert!(signing_paths(1, vec![None]).is_err());
+    assert!(signing_paths(0, vec![None]).is_err());
+}
+
 // The imported wallet has no ZIP 32 derivation metadata. Resolve Sapling
 // scopes from its notes and transparent derivations from address metadata.
 fn sign(
@@ -438,6 +471,19 @@ fn sign(
     {
         return Err(Unavailable);
     }
+    let inputs = proposal.steps().first().transparent_inputs();
+    let paths = if inputs.is_empty() {
+        vec![]
+    } else {
+        let receivers = inputs
+            .iter()
+            .map(|coin| coin.recipient())
+            .collect::<Vec<_>>();
+        signing_paths(
+            inputs.len(),
+            db.get_transparent_addresses_metadata(account, &receivers)?,
+        )?
+    };
     let mut rng = BuildRng::os();
     let pczt = create_pczt_from_proposal::<_, _, Infallible, _, Infallible, _>(
         db,
@@ -457,12 +503,7 @@ fn sign(
         .inputs()
         .iter()
         .map(|i| OutPoint::new(*i.prevout_txid(), *i.prevout_index()))
-        .eq(proposal
-            .steps()
-            .first()
-            .transparent_inputs()
-            .iter()
-            .map(|coin| coin.outpoint().clone()))
+        .eq(inputs.iter().map(|coin| coin.outpoint().clone()))
     {
         return Err(Unavailable);
     }
@@ -531,27 +572,11 @@ fn sign(
         .map_err(|_| Unavailable)?
         .finish();
     let mut signer = Signer::new(proved, params.network_type()).map_err(|_| Unavailable)?;
-    for (i, coin) in proposal
-        .steps()
-        .first()
-        .transparent_inputs()
-        .iter()
-        .enumerate()
-    {
-        let metadata = db
-            .get_transparent_address_metadata(account, &coin.recipient())?
-            .ok_or(Unavailable)?;
-        let scope = metadata.scope().ok_or(Unavailable)?;
-        if !matches!(
-            scope,
-            TransparentKeyScope::INTERNAL | TransparentKeyScope::EXTERNAL
-        ) {
-            return Err(Unavailable);
-        }
+    for (i, (scope, index)) in paths.into_iter().enumerate() {
         let key = usk
             .transparent()
             .ok_or(Unavailable)?
-            .derive_secret_key(scope, metadata.address_index().ok_or(Unavailable)?)
+            .derive_secret_key(scope, index)
             .map_err(|_| Unavailable)?;
         signer.sign_transparent(i, &key).map_err(|_| Unavailable)?;
     }
