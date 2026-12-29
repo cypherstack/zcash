@@ -380,10 +380,23 @@ fn send_all_uses_exact_fee_and_no_change() {
 fn change_crossing_a_fee_boundary_requires_a_positive_output() {
     let dir = tempfile::tempdir().unwrap();
     let (_, handle, mut req) = funded(&dir, false);
+    let mut invalid = req.clone();
+    invalid["payments"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("amount");
+    assert_ne!(call(&invalid)["status"], "ok");
+    invalid["payments"][0]["amount"] = json!(0);
+    assert_ne!(call(&invalid)["status"], "ok");
+
     let copy = req["payments"][0].clone();
     req["payments"].as_array_mut().unwrap().push(copy);
+    // Both amounts are valid separately, but their total exceeds MAX_MONEY.
+    req["payments"][1]["amount"] = json!(2_100_000_000_000_000_u64);
+    assert_ne!(call(&req)["status"], "ok");
     req["payments"][1]["amount"] = json!(390_000);
     let exact = call(&req);
+    assert_eq!(exact["amount"], 490_000);
     assert_eq!(exact["change"], 0);
     assert_eq!(exact["fee"], 10_000);
     for invalid in [390_001, 389_999, 385_000] {
