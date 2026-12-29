@@ -140,6 +140,52 @@ pub fn plan_zip318_migration_json(request: &Value) -> Result<Value, BuildError> 
     if request.get("timing").is_some() {
         return Err(err("invalid_request", "Unknown ZIP 318 operation"));
     }
+    if let Some(heights) = request.get("estimate_heights") {
+        if ["fees", "engine", "note_values", "rng_seed"]
+            .iter()
+            .any(|k| request.get(k).is_some())
+        {
+            return Err(err("invalid_request", "ambiguous height estimate"));
+        }
+        let network = read_network(request)?;
+        let nu63 = super::staged_regtest::read_activation_height(request, network)?;
+        // Only display estimates can simulate NU7 on a private network.
+        let mut private = regtest_params(nu63);
+        if request.get("estimate_regtest_nu7").is_some() {
+            if network != NetworkType::Regtest {
+                return Err(err(
+                    "invalid_request",
+                    "private activation on public network",
+                ));
+            }
+            let height = read_height(request, "estimate_regtest_nu7")?;
+            private = private
+                .activating_through(NetworkUpgrade::Nu7, height.into())
+                .map_err(|_| err("invalid_height", "invalid activation order"))?;
+        }
+        // Genesis is a valid starting point for an estimate, even though
+        // it is not a usable migration planning tip.
+        let tip = request["tip_height"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| err("invalid_height", "invalid estimate tip"))?
+            .into();
+        let heights: Vec<u32> = serde_json::from_value(heights.clone())
+            .map_err(|_| err("invalid_height", "invalid estimate heights"))?;
+        let seconds = heights
+            .into_iter()
+            .map(|h| {
+                use zcash_protocol::consensus::target_time_between;
+                match network {
+                    NetworkType::Main => target_time_between(&Network::MainNetwork, tip, h.into()),
+                    NetworkType::Test => target_time_between(&Network::TestNetwork, tip, h.into()),
+                    NetworkType::Regtest => target_time_between(&private, tip, h.into()),
+                }
+                .as_secs()
+            })
+            .collect::<Vec<_>>();
+        return Ok(json!({"seconds": seconds}));
+    }
     if let Some(op) = request.get("engine") {
         if ["fees", "rng_seed"]
             .iter()

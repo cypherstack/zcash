@@ -5,6 +5,79 @@ import 'package:test/test.dart';
 import 'package:zcash_flutter/zcash_flutter.dart';
 
 void main() {
+  test('estimates count the spacing of each block after the scanned tip', () {
+    expect(
+      nativeZcashBlockTimes(
+        parameters: Zip318Parameters.mainnet,
+        tipHeight: 0,
+        heights: [0, 1],
+      ).values.map((v) => v.inSeconds),
+      [0, 150],
+    );
+    for (final params in [Zip318Parameters.mainnet, Zip318Parameters.testnet]) {
+      final constants = nativeNetworkConstants(network: params.network.name);
+      expect(
+        constants.activationByName('Nu6.3')?.activationHeight,
+        params.nu63ActivationHeight,
+      );
+      final activation = constants.activationByName('Nu7')!.activationHeight;
+      expect(activation, params.nu7ActivationHeight);
+      final tip = activation - 2;
+      final estimates = nativeZcashBlockTimes(
+        parameters: params,
+        tipHeight: tip,
+        heights: [
+          tip - 1,
+          tip,
+          tip + 1,
+          activation,
+          activation + 1,
+          activation,
+        ],
+      );
+      expect(estimates.values.map((v) => v.inSeconds), [0, 0, 75, 100, 125]);
+      expect(
+        nativeZcashBlockTimes(
+          parameters: params,
+          tipHeight: activation,
+          heights: [activation + 2],
+        ).values.single.inSeconds,
+        50,
+      );
+    }
+    expect(
+      nativeZcashBlockTimes(
+        parameters: const Zip318Parameters(nu63ActivationHeight: 122),
+        tipHeight: 120,
+        heights: [123],
+      )[123],
+      const Duration(seconds: 225),
+    );
+  });
+
+  test('a private NU7 estimate leaves the signing branch unchanged', () {
+    const params = Zip318Parameters(
+      nu63ActivationHeight: 122,
+      nu7ActivationHeight: 130,
+    );
+    expect(
+      nativeZcashBlockTimes(
+        parameters: params,
+        tipHeight: 128,
+        heights: [131],
+      )[131],
+      const Duration(seconds: 125),
+    );
+    expect(
+      NativeZcashFees(
+        network: 'regtest',
+        targetHeight: 131,
+        regtestNu63ActivationHeight: 122,
+      ).expiryHeight,
+      171,
+    );
+  });
+
   test(
     'ordinary expiry follows the target branch and Sapling closes at NU8',
     () {
