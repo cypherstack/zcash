@@ -438,7 +438,8 @@ fn a_rewind_keeps_the_document_of_the_application() {
     let handle = reopened["handle"].clone();
     for (height, hash) in [(json!(419200), "01"), (json!(null), "00")] {
         let rewind = json!({"op":"rewind","handle":handle,"height":height});
-        let info = json!({"birthday":419200,"scanned":height,"hash":hash.repeat(32)});
+        let info =
+            json!({"account_count":1,"birthday":419200,"scanned":height,"hash":hash.repeat(32)});
         assert_eq!(access(&rewind, &key).unwrap(), info);
     }
     assert_eq!(
