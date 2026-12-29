@@ -612,6 +612,10 @@ fn chosen(req: &Value) -> ResultOf<MigrationTransferId> {
 mod fixture;
 
 pub(super) fn run(req: &Value) -> ResultOf<Value> {
+    // ZIP 318 migration authorizations currently bind the primary account.
+    if wallet_db::accounts::index(req).map_err(|_| invalid())? != 0 {
+        return Err(invalid());
+    }
     let network = read_network(req)?;
     let nu63 = crate::staged_regtest::read_activation_height(req, network)?;
     #[cfg(test)]
@@ -622,8 +626,7 @@ pub(super) fn run(req: &Value) -> ResultOf<Value> {
             NetworkType::Regtest => run_for(regtest_params(nu63), req, None),
         };
     }
-    let handle = req["handle"].as_str().ok_or_else(invalid)?;
-    wallet_db::with_wallet(handle, |conn, params, account, delivery| {
+    wallet_db::with_wallet(req, |conn, params, account, delivery| {
         if delivery.is_some()
             || params.network_type() != network
             || (network == NetworkType::Regtest

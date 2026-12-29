@@ -239,7 +239,7 @@ impl Fixture {
     }
 
     fn coins(&mut self) -> Vec<Value> {
-        let mut view = self.wallet.view().unwrap();
+        let mut view = self.wallet.view(self.wallet.account).unwrap();
         view["outputs"].as_array_mut().unwrap().split_off(0)
     }
 

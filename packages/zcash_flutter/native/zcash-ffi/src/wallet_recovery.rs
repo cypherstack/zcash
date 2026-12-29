@@ -687,6 +687,10 @@ impl Delivery {
         self.initial.is_some()
     }
 
+    pub(crate) fn owner(&self) -> AccountUuid {
+        self.account
+    }
+
     pub fn txid(&self) -> TxId {
         self.txid
     }

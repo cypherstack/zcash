@@ -18,7 +18,8 @@ fn field<'a>(request: &'a Value, name: &str) -> Result<&'a str> {
 
 pub(super) fn dispatch(req: &Value) -> Result<Value> {
     wallet_db::with_payment(
-        field(req, "handle")?,
+        // Keep a missing source distinct from an explicit account zero.
+        req,
         |conn, params, account, live, prepared| {
             let action = field(req, "action")?;
             if matches!(action, "prepare" | "preview") && live.is_none() {

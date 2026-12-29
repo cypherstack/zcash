@@ -52,6 +52,7 @@ type SaplingKeys = (
 );
 
 pub(crate) struct Prepared {
+    pub(crate) owner: AccountUuid,
     signed: pczt::Pczt,
     keys: Option<SaplingKeys>,
     token: [u8; 32],
@@ -417,6 +418,7 @@ pub(super) fn prepare(
     reply["token"] = json!(hex::encode(token));
     reply["txid"] = json!(txid.to_string());
     *slot = Some(Prepared {
+        owner: account,
         signed,
         keys,
         txid,
@@ -471,8 +473,9 @@ fn sign(
     if !(32..=252).contains(&seed.len()) {
         return Err(Unavailable);
     }
-    let usk = UnifiedSpendingKey::from_seed(&params, &seed, zip32::AccountId::ZERO)
-        .map_err(|_| Unavailable)?;
+    let index =
+        zip32::AccountId::try_from(wallet_db::accounts::index(req)?).map_err(|_| Unavailable)?;
+    let usk = UnifiedSpendingKey::from_seed(&params, &seed, index).map_err(|_| Unavailable)?;
     // get_account_for_ufvk matches *any* one incoming key item. Spending
     // requires all components of the imported account to agree with the seed.
     let stored = db.get_account(account)?.ok_or(Unavailable)?;

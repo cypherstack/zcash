@@ -1,5 +1,6 @@
 //! A native handle owns one encrypted wallet and its exclusive writer lease.
 //! Closing the handle revokes access and waits for any active call to finish.
+pub(crate) mod accounts;
 pub(crate) mod selection;
 #[cfg(test)]
 mod sync_tests;
@@ -273,6 +274,7 @@ struct Wallet {
     opened: fs::Metadata,
     params: WalletNetwork,
     account: Option<AccountUuid>,
+    secondary: Vec<AccountUuid>,
     delivery: Option<Delivery>,
     prepared: Option<crate::wallet_delivery::Prepared>,
     // Drop this last, after SQLite closes the database and any hot journal.
@@ -292,16 +294,16 @@ fn session(handle: &str) -> ResultOf<Session> {
 }
 
 pub(crate) fn with_wallet<T>(
-    handle: &str,
+    request: &Value,
     f: impl FnOnce(&mut Connection, WalletNetwork, AccountUuid, &mut Option<Delivery>) -> ResultOf<T>,
 ) -> ResultOf<T> {
-    with_payment(handle, |conn, params, account, delivery, _| {
+    with_payment(request, |conn, params, account, delivery, _| {
         f(conn, params, account, delivery)
     })
 }
 
 pub(crate) fn with_payment<T>(
-    handle: &str,
+    request: &Value,
     f: impl FnOnce(
         &mut Connection,
         WalletNetwork,
@@ -310,14 +312,25 @@ pub(crate) fn with_payment<T>(
         &mut Option<crate::wallet_delivery::Prepared>,
     ) -> ResultOf<T>,
 ) -> ResultOf<T> {
-    let session = session(handle)?;
+    let session = session(string(request, "handle")?)?;
     let mut guard = session.lock().map_err(|_| Unavailable)?;
     let wallet = guard.as_mut().ok_or(Unavailable)?;
     wallet.check_file()?;
+    // Check the original request under the writer lock before applying any
+    // single-account defaults, including for ZIP 318 and retry attempts.
+    if request.get("account_index").is_none() && !wallet.secondary.is_empty() {
+        return Err(Unavailable);
+    }
+    let owner = wallet.account_at(accounts::index(request)?)?;
+    if wallet.delivery.as_ref().is_some_and(|d| d.owner() != owner)
+        || wallet.prepared.as_ref().is_some_and(|p| p.owner != owner)
+    {
+        return Err(Unavailable);
+    }
     f(
         &mut wallet.conn,
         wallet.params,
-        wallet.account.ok_or(Unavailable)?,
+        owner,
         &mut wallet.delivery,
         &mut wallet.prepared,
     )
@@ -394,13 +407,17 @@ impl Wallet {
             opened: fs::symlink_metadata(&path).map_err(|_| Unavailable)?,
             params: WalletNetwork { kind, activation },
             account: None,
+            secondary: Vec::new(),
             delivery: None,
             prepared: None,
             _lease: lease,
         };
         let migrate = |instance: &mut Self| {
             WalletMigrator::new()
-                .with_external_migrations(vec![Box::new(WalletIdentity)])
+                .with_external_migrations(vec![
+                    Box::new(WalletIdentity),
+                    Box::new(accounts::AccountsMigration),
+                ])
                 .init_or_migrate(&mut instance.db())
                 .map_err(|_| Unavailable)
         };
@@ -420,30 +437,7 @@ impl Wallet {
             // the migrator cannot carry needs a new `FORMAT`.
             migrate(&mut instance)?;
         }
-        match (instance.db().get_account_ids()?.as_slice(), birthday) {
-            ([], None) => (),
-            ([id], Some(encoded)) => {
-                let prior = TreeState::decode(&*encoded).map_err(|_| Unavailable)?;
-                let account = instance.db().get_account(*id)?.ok_or(Unavailable)?;
-                // The bridge uses TestNetwork UFVK strings for private regtest.
-                let key = account.ufvk().ok_or(Unavailable)?;
-                let ufvk = match kind {
-                    NetworkType::Regtest => key.encode(&TestNetwork),
-                    _ => key.encode(&instance.params),
-                }
-                .map_err(|_| Unavailable)?;
-                instance.verify_ufvk(&ufvk)?;
-                if u64::from(u32::from(instance.db().get_account_birthday(*id)?))
-                    != prior.height + 1
-                {
-                    return Err(Unavailable);
-                }
-                Recovery::open(&mut instance.conn, instance.params, *id)
-                    .map_err(|_| Unavailable)?;
-                instance.account = Some(*id);
-            }
-            _ => return Err(Unavailable),
-        }
+        instance.verify_accounts(birthday)?;
         instance.check_file()?;
         Ok(instance)
     }
@@ -741,9 +735,8 @@ impl Wallet {
         self.info()
     }
 
-    fn balances(&mut self) -> ResultOf<Value> {
+    fn balances(&mut self, id: AccountUuid) -> ResultOf<Value> {
         use zcash_client_backend::data_api::{AccountBalance, Balance};
-        let id = self.account.ok_or(Unavailable)?;
         let snapshot = self
             .db()
             .get_wallet_snapshot(confirmations())?
@@ -775,7 +768,9 @@ impl Wallet {
             _ => Value::Null,
         };
         let scanned = last.map(|b| u32::from(b.block_height()));
-        Ok(json!({"birthday":birthday,"scanned":scanned,"hash":hash}))
+        Ok(
+            json!({"birthday":birthday,"scanned":scanned,"hash":hash, "account_count":self.secondary.len()+usize::from(self.account.is_some())}),
+        )
     }
 
     /// The document that the application keeps in the wallet's file, and its
@@ -868,14 +863,30 @@ pub fn access(req: &Value, key: &[u8; 32]) -> ResultOf<Value> {
     {
         return Err(Unavailable);
     }
+    let index = accounts::index(req)?;
+    if index != 0
+        && !matches!(
+            op,
+            "add_account" | "view" | "history" | "memos" | "sends" | "balances"
+        )
+    {
+        return Err(Unavailable);
+    }
+    let account = if index == 0 || op == "add_account" {
+        wallet.account
+    } else {
+        Some(wallet.account_at(index)?)
+    };
     match op {
+        "add_account" => wallet.add_account(req),
+        "accounts" => wallet.account_list(),
         "initialize" => wallet.initialize(req),
         "info" => wallet.info(),
-        "view" => wallet.view(),
+        "view" => wallet.view(account),
         "history" => wallet.history_page(req),
         "memos" => wallet.memos(req),
-        "sends" => wallet.sends(),
-        "balances" => wallet.balances(),
+        "sends" => wallet.sends(account),
+        "balances" => wallet.balances(account.ok_or(Unavailable)?),
         "next" => wallet.next(req),
         "block" => wallet.block(req),
         "scan" => wallet.scan(req),
