@@ -34,3 +34,34 @@ Zip318MigrationPlan planNativeZip318Migration({
     parseNativeJsonObject(raw, context: 'plan_zip318_migration'),
   );
 }
+
+/// Target durations from the scanned [tipHeight], including any changes to
+/// consensus block spacing. One native call covers all rows of a preview.
+Map<int, Duration> nativeZcashBlockTimes({
+  required Zip318Parameters parameters,
+  required int tipHeight,
+  required Iterable<int> heights,
+  ZcashFfiBindings? bindings,
+}) {
+  final targets = heights.toSet().toList();
+  final response = (bindings ?? ZcashFfiBindings.instance).planZip318Migration(
+    jsonEncode({
+      'network': parameters.network.name,
+      'tip_height': tipHeight,
+      'estimate_heights': targets,
+      if (parameters.network == ZcashConsensusNetwork.regtest)
+        'regtest_nu63_activation_height': ?parameters.nu63ActivationHeight,
+      if (parameters.network == ZcashConsensusNetwork.regtest)
+        'estimate_regtest_nu7': ?parameters.nu7ActivationHeight,
+    }),
+  );
+  final result = parseNativeJsonObject(response, context: 'block times');
+  final seconds = (result['seconds']! as List).cast<int>();
+  if (seconds.length != targets.length) {
+    throw StateError('Incomplete block time estimates');
+  }
+  return {
+    for (final (i, target) in targets.indexed)
+      target: Duration(seconds: seconds[i]),
+  };
+}
