@@ -292,12 +292,33 @@ ZcashAddressMetadata decodeNativeAddress({
   ZcashFfiBindings? bindings,
 }) => ZcashAddressMetadata.fromJson(_decode(address, network, bindings));
 
-ZcashUnifiedAddressReceiverInventory inventoryUnifiedAddressReceivers({
+/// The metadata and receiver choices from a single native decode.
+({
+  ZcashAddressMetadata metadata,
+  ZcashUnifiedAddressReceiverInventory? inventory,
+})
+decodePaymentAddress({
   required String address,
   required ZcashNetwork network,
   ZcashFfiBindings? bindings,
 }) {
   final json = _decode(address, network, bindings);
+  final metadata = ZcashAddressMetadata.fromJson(json);
+  return (
+    metadata: metadata,
+    inventory: metadata.receiverType == ZcashAddressReceiverType.unified
+        ? _inventory(json)
+        : null,
+  );
+}
+
+ZcashUnifiedAddressReceiverInventory inventoryUnifiedAddressReceivers({
+  required String address,
+  required ZcashNetwork network,
+  ZcashFfiBindings? bindings,
+}) => _inventory(_decode(address, network, bindings));
+
+ZcashUnifiedAddressReceiverInventory _inventory(Map<String, Object?> json) {
   final receivers = json['unified_receivers'] as List<Object?>?;
   if (receivers == null) {
     throw StateError(
